@@ -160,4 +160,4 @@ struct ProviderBalanceSnapshot
 
 ## 许可证
 
-本项目当前未附带许可证文件。发布到公开仓库前，请根据自己的开源计划补充合适的 license。
+本项目基于 [MIT License](LICENSE) 开源。

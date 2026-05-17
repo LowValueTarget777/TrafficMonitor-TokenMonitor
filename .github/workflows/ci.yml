@@ -1,0 +1,33 @@
+﻿name: ci
+
+on:
+  push:
+    branches:
+      - main
+      - dev
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: windows-2022
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup MSBuild
+        uses: microsoft/setup-msbuild@v2
+
+      - name: Run tests
+        shell: pwsh
+        run: .\scripts\test.ps1 -Configuration Debug -Platform x64
+
+      - name: Build release plugin
+        shell: pwsh
+        run: .\scripts\build.ps1 -Configuration Release -Platform x64
+
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TokenMonitor-x64
+          path: bin/x64/Release/TokenMonitor.dll

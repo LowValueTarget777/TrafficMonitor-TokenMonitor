@@ -1,0 +1,185 @@
+﻿#include "WinHttpClient.h"
+
+#include <Windows.h>
+#include <winhttp.h>
+
+#include <vector>
+
+namespace
+{
+std::wstring FormatWindowsError(DWORD error_code)
+{
+    LPWSTR message_buffer = nullptr;
+    const DWORD length = FormatMessageW(
+        FORMAT_MESSAGE_ALLOCATE_BUFFER | FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+        nullptr,
+        error_code,
+        0,
+        reinterpret_cast<LPWSTR>(&message_buffer),
+        0,
+        nullptr);
+
+    std::wstring message = length != 0 && message_buffer != nullptr ? std::wstring(message_buffer, length) : L"Unknown error";
+    if (message_buffer != nullptr)
+    {
+        LocalFree(message_buffer);
+    }
+    return message;
+}
+
+class WinHttpHandle
+{
+public:
+    explicit WinHttpHandle(HINTERNET handle = nullptr) : handle_(handle) {}
+    ~WinHttpHandle()
+    {
+        if (handle_ != nullptr)
+        {
+            WinHttpCloseHandle(handle_);
+        }
+    }
+
+    WinHttpHandle(const WinHttpHandle&) = delete;
+    WinHttpHandle& operator=(const WinHttpHandle&) = delete;
+
+    WinHttpHandle(WinHttpHandle&& other) noexcept : handle_(other.handle_)
+    {
+        other.handle_ = nullptr;
+    }
+
+    WinHttpHandle& operator=(WinHttpHandle&& other) noexcept
+    {
+        if (this != &other)
+        {
+            if (handle_ != nullptr)
+            {
+                WinHttpCloseHandle(handle_);
+            }
+            handle_ = other.handle_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+
+    HINTERNET get() const { return handle_; }
+    explicit operator bool() const { return handle_ != nullptr; }
+
+private:
+    HINTERNET handle_ = nullptr;
+};
+}
+
+HttpResponse HttpGet(
+    const std::wstring& host,
+    const std::wstring& path,
+    const std::vector<std::wstring>& headers,
+    int timeout_ms)
+{
+    HttpResponse response;
+
+    WinHttpHandle session(WinHttpOpen(
+        L"TokenMonitor/1.0",
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        WINHTTP_NO_PROXY_NAME,
+        WINHTTP_NO_PROXY_BYPASS,
+        0));
+    if (!session)
+    {
+        response.error_message = FormatWindowsError(GetLastError());
+        return response;
+    }
+
+    WinHttpSetTimeouts(session.get(), timeout_ms, timeout_ms, timeout_ms, timeout_ms);
+
+    WinHttpHandle connection(WinHttpConnect(session.get(), host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0));
+    if (!connection)
+    {
+        response.error_message = FormatWindowsError(GetLastError());
+        return response;
+    }
+
+    WinHttpHandle request(WinHttpOpenRequest(
+        connection.get(),
+        L"GET",
+        path.c_str(),
+        nullptr,
+        WINHTTP_NO_REFERER,
+        WINHTTP_DEFAULT_ACCEPT_TYPES,
+        WINHTTP_FLAG_SECURE));
+    if (!request)
+    {
+        response.error_message = FormatWindowsError(GetLastError());
+        return response;
+    }
+
+    std::wstring header_block;
+    for (const std::wstring& header : headers)
+    {
+        header_block += header;
+        header_block += L"\r\n";
+    }
+
+    if (!WinHttpSendRequest(
+        request.get(),
+        header_block.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : header_block.c_str(),
+        header_block.empty() ? 0 : static_cast<DWORD>(header_block.size()),
+        WINHTTP_NO_REQUEST_DATA,
+        0,
+        0,
+        0))
+    {
+        response.error_message = FormatWindowsError(GetLastError());
+        return response;
+    }
+
+    if (!WinHttpReceiveResponse(request.get(), nullptr))
+    {
+        response.error_message = FormatWindowsError(GetLastError());
+        return response;
+    }
+
+    DWORD status_code = 0;
+    DWORD status_code_size = sizeof(status_code);
+    if (!WinHttpQueryHeaders(
+        request.get(),
+        WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+        WINHTTP_HEADER_NAME_BY_INDEX,
+        &status_code,
+        &status_code_size,
+        WINHTTP_NO_HEADER_INDEX))
+    {
+        response.error_message = FormatWindowsError(GetLastError());
+        return response;
+    }
+
+    std::string response_body;
+    for (;;)
+    {
+        DWORD available_size = 0;
+        if (!WinHttpQueryDataAvailable(request.get(), &available_size))
+        {
+            response.error_message = FormatWindowsError(GetLastError());
+            return response;
+        }
+
+        if (available_size == 0)
+        {
+            break;
+        }
+
+        std::vector<char> buffer(available_size);
+        DWORD downloaded_size = 0;
+        if (!WinHttpReadData(request.get(), buffer.data(), available_size, &downloaded_size))
+        {
+            response.error_message = FormatWindowsError(GetLastError());
+            return response;
+        }
+
+        response_body.append(buffer.data(), buffer.data() + downloaded_size);
+    }
+
+    response.success = true;
+    response.status_code = static_cast<int>(status_code);
+    response.body = std::move(response_body);
+    return response;
+}

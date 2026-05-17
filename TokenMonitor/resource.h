@@ -1,0 +1,29 @@
+#pragma once
+
+#define IDS_PLUGIN_NAME                     100
+#define IDS_PLUGIN_DESCRIPTION              101
+#define IDS_ITEM_BALANCE_NAME               102
+#define IDS_ITEM_TODAY_NAME                 103
+
+#define IDD_OPTIONS_DIALOG                  200
+
+#define IDC_EDIT_API_KEY                    1000
+#define IDC_EDIT_REFRESH_SECONDS            1001
+#define IDC_COMBO_CURRENCY                  1002
+#define IDC_CHECK_BALANCE                   1003
+#define IDC_CHECK_TODAY_SPEND               1004
+#define IDC_EDIT_CODEX_FIVE_HOUR            1005
+#define IDC_EDIT_CODEX_WEEKLY               1006
+#define IDC_CHECK_CODEX_FIVE_HOUR           1007
+#define IDC_CHECK_CODEX_WEEKLY              1008
+#define IDC_COMBO_PROVIDER                  1009
+#define IDC_COMBO_CODEX_QUOTA_MODE          1010
+#define IDC_EDIT_CODEX_OFFICIAL_REFRESH     1011
+#define IDC_STATIC_API_KEY                  1100
+#define IDC_STATIC_REFRESH_SECONDS          1101
+#define IDC_STATIC_CURRENCY                 1102
+#define IDC_STATIC_CODEX_FIVE_HOUR          1103
+#define IDC_STATIC_CODEX_WEEKLY             1104
+#define IDC_STATIC_PROVIDER                 1105
+#define IDC_STATIC_CODEX_QUOTA_MODE         1106
+#define IDC_STATIC_CODEX_OFFICIAL_REFRESH   1107

@@ -1,0 +1,165 @@
+﻿// Microsoft Visual C++ generated resource script.
+//
+#include "resource.h"
+
+#define APSTUDIO_READONLY_SYMBOLS
+/////////////////////////////////////////////////////////////////////////////
+//
+// Generated from the TEXTINCLUDE 2 resource.
+//
+#include "winres.h"
+
+/////////////////////////////////////////////////////////////////////////////
+#undef APSTUDIO_READONLY_SYMBOLS
+
+/////////////////////////////////////////////////////////////////////////////
+// English (United States) resources
+
+#if !defined(AFX_RESOURCE_DLL) || defined(AFX_TARG_ENU)
+LANGUAGE LANG_ENGLISH, SUBLANG_ENGLISH_US
+#pragma code_page(1252)
+
+#ifdef APSTUDIO_INVOKED
+/////////////////////////////////////////////////////////////////////////////
+//
+// TEXTINCLUDE
+//
+
+1 TEXTINCLUDE
+BEGIN
+    "resource.h\0"
+END
+
+2 TEXTINCLUDE
+BEGIN
+    "#include ""winres.h""\r\n"
+    "\0"
+END
+
+3 TEXTINCLUDE
+BEGIN
+    "\r\n"
+    "\0"
+END
+
+#endif    // APSTUDIO_INVOKED
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Dialog
+//
+
+IDD_OPTIONS_DIALOG DIALOGEX 0, 0, 252, 236
+STYLE DS_SETFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "TokenMonitor Settings"
+FONT 9, "Microsoft YaHei UI", 400, 0, 0x0
+BEGIN
+    LTEXT           "Provider",IDC_STATIC_PROVIDER,10,10,90,8
+    COMBOBOX        IDC_COMBO_PROVIDER,10,22,112,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Display Currency",IDC_STATIC_CURRENCY,136,10,90,8
+    COMBOBOX        IDC_COMBO_CURRENCY,136,22,72,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "API Key",IDC_STATIC_API_KEY,10,48,232,8
+    EDITTEXT        IDC_EDIT_API_KEY,10,60,232,14,ES_AUTOHSCROLL | ES_PASSWORD
+    LTEXT           "Refresh Interval (sec)",IDC_STATIC_REFRESH_SECONDS,10,86,120,8
+    EDITTEXT        IDC_EDIT_REFRESH_SECONDS,10,98,80,14,ES_AUTOHSCROLL | ES_NUMBER
+    CONTROL         "Enable AI Balance",IDC_CHECK_BALANCE,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,126,120,10
+    CONTROL         "Enable AI Today",IDC_CHECK_TODAY_SPEND,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,142,120,10
+    LTEXT           "Codex Read Mode",IDC_STATIC_CODEX_QUOTA_MODE,10,164,232,8
+    COMBOBOX        IDC_COMBO_CODEX_QUOTA_MODE,10,176,232,80,CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT           "Official Refresh (sec)",IDC_STATIC_CODEX_OFFICIAL_REFRESH,10,198,110,8
+    EDITTEXT        IDC_EDIT_CODEX_OFFICIAL_REFRESH,10,210,80,14,ES_AUTOHSCROLL | ES_NUMBER
+    LTEXT           "Codex 5-Hour Fallback",IDC_STATIC_CODEX_FIVE_HOUR,10,164,110,8
+    EDITTEXT        IDC_EDIT_CODEX_FIVE_HOUR,10,176,110,14,ES_AUTOHSCROLL
+    LTEXT           "Codex Weekly Fallback",IDC_STATIC_CODEX_WEEKLY,132,164,110,8
+    EDITTEXT        IDC_EDIT_CODEX_WEEKLY,132,176,110,14,ES_AUTOHSCROLL
+    CONTROL         "Enable CX5",IDC_CHECK_CODEX_FIVE_HOUR,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,200,110,10
+    CONTROL         "Enable CX Weekly",IDC_CHECK_CODEX_WEEKLY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,132,200,110,10
+    DEFPUSHBUTTON   "OK",IDOK,138,214,50,14
+    PUSHBUTTON      "Cancel",IDCANCEL,192,214,50,14
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// DESIGNINFO
+//
+
+#ifdef APSTUDIO_INVOKED
+GUIDELINES DESIGNINFO
+BEGIN
+    IDD_OPTIONS_DIALOG, DIALOG
+    BEGIN
+        LEFTMARGIN, 10
+        RIGHTMARGIN, 242
+        TOPMARGIN, 10
+        BOTTOMMARGIN, 226
+    END
+END
+#endif    // APSTUDIO_INVOKED
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// AFX_DIALOG_LAYOUT
+//
+
+IDD_OPTIONS_DIALOG AFX_DIALOG_LAYOUT
+BEGIN
+    0
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// Version
+//
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION 1,0,0,0
+PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK 0x3fL
+#ifdef _DEBUG
+ FILEFLAGS 0x1L
+#else
+ FILEFLAGS 0x0L
+#endif
+ FILEOS 0x40004L
+ FILETYPE 0x2L
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "lowvaluetarget"
+            VALUE "FileDescription", "TokenMonitor"
+            VALUE "FileVersion", "1.0.0.0"
+            VALUE "InternalName", "TokenMonitor.dll"
+            VALUE "LegalCopyright", "Copyright (C) 2026"
+            VALUE "OriginalFilename", "TokenMonitor.dll"
+            VALUE "ProductName", "TokenMonitor"
+            VALUE "ProductVersion", "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
+
+
+/////////////////////////////////////////////////////////////////////////////
+//
+// String Table
+//
+
+STRINGTABLE
+BEGIN
+    IDS_PLUGIN_NAME         "TokenMonitor"
+    IDS_PLUGIN_DESCRIPTION  "Show AI provider balance, daily spend, and Codex quota information inside TrafficMonitor."
+    IDS_ITEM_BALANCE_NAME   "AI Balance"
+    IDS_ITEM_TODAY_NAME     "AI Today"
+END
+
+#endif    // English (United States) resources

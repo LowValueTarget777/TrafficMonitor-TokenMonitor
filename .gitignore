@@ -1,0 +1,51 @@
+# Visual Studio
+.vs/
+*.VC.db
+*.VC.opendb
+*.opendb
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.aps
+*.ncb
+*.sdf
+
+# Build output
+bin/
+obj/
+Debug/
+Release/
+x64/
+Win32/
+artifacts/
+dist/
+TestResults/
+
+# MSBuild and compiler artifacts
+*.tlog
+*.lastbuildstate
+*.recipe
+*.ipch
+*.ilk
+*.pdb
+*.idb
+*.iobj
+*.ipdb
+*.exp
+*.lib
+
+# Logs and local caches
+*.log
+*.tmp
+*.cache
+*.bak
+
+# Archive output
+*.zip
+*.7z
+*.sha256
+
+# OS files
+.DS_Store
+Thumbs.db

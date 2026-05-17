@@ -1,0 +1,10 @@
+﻿* @LowValueTarget777
+
+# Core plugin code
+/TokenMonitor/ @LowValueTarget777
+/TokenMonitorTests/ @LowValueTarget777
+
+# Build and release automation
+/.github/ @LowValueTarget777
+/scripts/ @LowValueTarget777
+/docs/ @LowValueTarget777

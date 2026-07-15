@@ -37,6 +37,8 @@ try {
 
     Copy-Item -LiteralPath $dllPath -Destination (Join-Path $stagingRoot 'TokenMonitor.dll')
     Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stagingRoot 'README.md')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $stagingRoot 'LICENSE')
+    Copy-Item -LiteralPath (Join-Path $repoRoot 'CHANGELOG.md') -Destination (Join-Path $stagingRoot 'CHANGELOG.md')
 
     Compress-Archive -Path (Join-Path $stagingRoot '*') -DestinationPath $zipPath
 

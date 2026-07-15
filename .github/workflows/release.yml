@@ -7,16 +7,21 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Release version, for example 1.0.0
+        description: Release version, for example 1.1.0
         required: true
         type: string
 
-permissions:
-  contents: write
+concurrency:
+  group: release-${{ github.event_name }}-${{ github.ref_name }}-${{ inputs.version || 'tag' }}
+  cancel-in-progress: false
 
 jobs:
   package:
     runs-on: windows-2022
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.value }}
 
     steps:
       - name: Checkout
@@ -25,14 +30,18 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v2
 
-      - name: Resolve version
+      - name: Resolve and validate version
         id: version
         shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
-          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
-            $version = "${{ inputs.version }}"
+          if ($env:EVENT_NAME -eq "workflow_dispatch") {
+            $version = .\scripts\validate-release-version.ps1 -Version $env:INPUT_VERSION
           } else {
-            $version = "${{ github.ref_name }}".TrimStart('v')
+            $version = .\scripts\validate-release-version.ps1 -Tag $env:REF_NAME
           }
           "value=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
@@ -44,10 +53,34 @@ jobs:
         shell: pwsh
         run: .\scripts\package.ps1 -Version ${{ steps.version.outputs.value }} -Platform x64
 
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TokenMonitor-v${{ steps.version.outputs.value }}-x64
+          path: |
+            dist/*.zip
+            dist/*.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: TokenMonitor-v${{ needs.package.outputs.version }}-x64
+          path: dist
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          name: v${{ steps.version.outputs.value }}
+          name: v${{ needs.package.outputs.version }}
           generate_release_notes: true
           files: |
             dist/*.zip

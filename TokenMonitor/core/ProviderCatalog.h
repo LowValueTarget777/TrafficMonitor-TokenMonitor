@@ -1,9 +1,16 @@
 #pragma once
 
+#include "ProviderTypes.h"
+
+#include <memory>
 #include <string>
 #include <vector>
 
 struct PluginSettings;
+struct ProviderSettingsEntry;
+
+using ProviderAdapterFactory = std::unique_ptr<IProviderAdapter> (*)(const ProviderSettingsEntry& settings, std::wstring* error_message);
+using ProviderRefreshSecondsResolver = int (*)(const ProviderSettingsEntry& settings);
 
 struct ProviderDefinition
 {
@@ -17,6 +24,10 @@ struct ProviderDefinition
     bool supports_currency_preference = false;
     bool supports_refresh_interval = false;
     bool supports_codex_quotas = false;
+    std::vector<std::wstring> supported_item_ids;
+    std::vector<std::wstring> settings_fields;
+    ProviderAdapterFactory factory = nullptr;
+    ProviderRefreshSecondsResolver refresh_seconds_resolver = nullptr;
 };
 
 struct ProviderDialogSections
@@ -35,3 +46,5 @@ const ProviderDefinition* FindProviderDefinition(const std::wstring& provider_id
 std::wstring NormalizeProviderId(const std::wstring& provider_id);
 std::wstring ResolveBalanceProviderId(const PluginSettings& settings);
 ProviderDialogSections GetProviderDialogSections(const std::wstring& provider_id);
+bool HasAnyEnabledProviderItem(const ProviderDefinition& definition, const ProviderSettingsEntry& settings);
+int ResolveProviderRefreshSeconds(const ProviderDefinition& definition, const ProviderSettingsEntry& settings);

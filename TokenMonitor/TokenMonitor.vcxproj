@@ -183,16 +183,20 @@
     <ClInclude Include="core\PluginSettings.h" />
     <ClInclude Include="core\ProviderCatalog.h" />
     <ClInclude Include="core\ProviderTypes.h" />
-    <ClInclude Include="core\UsageMonitorService.h" />
+    <ClInclude Include="core\ProviderMonitorService.h" />
     <ClInclude Include="framework.h" />
     <ClInclude Include="OptionsDlg.h" />
     <ClInclude Include="pch.h" />
     <ClInclude Include="PluginInterface.h" />
+    <ClInclude Include="PluginPresentation.h" />
+    <ClInclude Include="ProviderDialogLayout.h" />
     <ClInclude Include="providers\deepseek\DeepSeekProvider.h" />
+    <ClInclude Include="providers\codex\CodexProvider.h" />
     <ClInclude Include="resource.h" />
     <ClInclude Include="TextDisplayItem.h" />
     <ClInclude Include="TokenMonitor.h" />
     <ClInclude Include="util\SecurityUtils.h" />
+    <ClInclude Include="util\CodexAppServerClient.h" />
     <ClInclude Include="util\CodexQuotaReader.h" />
     <ClInclude Include="util\StringUtils.h" />
     <ClInclude Include="util\TimeUtils.h" />
@@ -211,7 +215,7 @@
     <ClCompile Include="core\ProviderCatalog.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
-    <ClCompile Include="core\UsageMonitorService.cpp">
+    <ClCompile Include="core\ProviderMonitorService.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="OptionsDlg.cpp" />
@@ -221,12 +225,22 @@
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">Create</PrecompiledHeader>
       <PrecompiledHeader Condition="'$(Configuration)|$(Platform)'=='Release|x64'">Create</PrecompiledHeader>
     </ClCompile>
+    <ClCompile Include="ProviderDialogLayout.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
     <ClCompile Include="providers\deepseek\DeepSeekProvider.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="PluginPresentation.cpp" />
+    <ClCompile Include="providers\codex\CodexProvider.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="TextDisplayItem.cpp" />
     <ClCompile Include="TokenMonitor.cpp" />
     <ClCompile Include="util\SecurityUtils.cpp">
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+    </ClCompile>
+    <ClCompile Include="util\CodexAppServerClient.cpp">
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
     </ClCompile>
     <ClCompile Include="util\CodexQuotaReader.cpp">

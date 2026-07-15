@@ -1,298 +1,378 @@
-﻿#include "pch.h"
+#include "pch.h"
 
 #include "OptionsDlg.h"
+#include "ProviderDialogLayout.h"
 #include "core/ProviderCatalog.h"
 
 #include <algorithm>
-#include <string>
+#include <array>
 
 namespace
 {
-std::wstring GetDialogItemText(HWND dialog_handle, int control_id)
+constexpr int kDialogClientWidthDlu = 252;
+constexpr int kSectionWidthDlu = 232;
+constexpr int kMarginXDlu = 10;
+constexpr int kRightColumnXDlu = 131;
+constexpr int kHalfWidthDlu = 111;
+constexpr int kProviderLabelYDlu = 10;
+constexpr int kProviderComboYDlu = 22;
+constexpr int kProviderComboHeightDlu = 80;
+constexpr int kConnectionSectionYDlu = 50;
+constexpr int kSectionLabelHeightDlu = 8;
+constexpr int kFieldBlockOffsetYDlu = 14;
+constexpr int kFieldRowStepDlu = 34;
+constexpr int kFieldControlOffsetYDlu = 12;
+constexpr int kVisibleControlHeightDlu = 14;
+constexpr int kDisplaySectionGapYDlu = 12;
+constexpr int kDisplayRowOffsetYDlu = 14;
+constexpr int kDisplayRowStepDlu = 18;
+constexpr int kButtonGapYDlu = 8;
+constexpr int kButtonWidthDlu = 50;
+constexpr int kButtonHeightDlu = 14;
+constexpr int kOkButtonXDlu = 138;
+constexpr int kCancelButtonXDlu = 192;
+constexpr int kDialogBottomMarginDlu = 10;
+
+struct ConnectionBinding
 {
-    const HWND control_handle = GetDlgItem(dialog_handle, control_id);
-    if (control_handle == nullptr)
+    ProviderConnectionField field;
+    int label_id;
+    int input_id;
+    int input_height_dlu;
+};
+
+struct DisplayBinding
+{
+    ProviderDisplayItem item;
+    int control_id;
+};
+
+struct DialogState
+{
+    OptionsDialogData* data = nullptr;
+    std::wstring active_provider = kDeepSeekProviderId;
+};
+
+constexpr std::array<ConnectionBinding, 5> kConnectionBindings = {{
+    {ProviderConnectionField::ApiKey, IDC_STATIC_API_KEY, IDC_EDIT_API_KEY, 14},
+    {ProviderConnectionField::RefreshSeconds, IDC_STATIC_REFRESH_SECONDS, IDC_EDIT_REFRESH_SECONDS, 14},
+    {ProviderConnectionField::CurrencyPreference, IDC_STATIC_CURRENCY, IDC_COMBO_CURRENCY, 80},
+    {ProviderConnectionField::CodexSourceMode, IDC_STATIC_CODEX_SOURCE_MODE, IDC_COMBO_CODEX_SOURCE_MODE, 80},
+    {ProviderConnectionField::CodexRefreshSeconds, IDC_STATIC_CODEX_REFRESH_SECONDS, IDC_EDIT_CODEX_REFRESH_SECONDS, 14},
+}};
+
+constexpr std::array<DisplayBinding, 4> kDisplayBindings = {{
+    {ProviderDisplayItem::Balance, IDC_CHECK_BALANCE},
+    {ProviderDisplayItem::TodaySpend, IDC_CHECK_TODAY_SPEND},
+    {ProviderDisplayItem::CodexFiveHour, IDC_CHECK_CODEX_FIVE_HOUR},
+    {ProviderDisplayItem::CodexWeekly, IDC_CHECK_CODEX_WEEKLY},
+}};
+
+std::wstring GetControlText(HWND dialog, int control_id)
+{
+    const HWND control = GetDlgItem(dialog, control_id);
+    if (control == nullptr)
     {
         return {};
     }
-
-    const int text_length = GetWindowTextLengthW(control_handle);
-    if (text_length <= 0)
-    {
-        return {};
-    }
-
-    std::wstring value(static_cast<size_t>(text_length), L'\0');
-    GetWindowTextW(control_handle, value.data(), text_length + 1);
-    return value;
+    const int length = GetWindowTextLengthW(control);
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    GetWindowTextW(control, text.data(), length + 1);
+    text.resize(static_cast<size_t>(length));
+    return text;
 }
 
-void SetRefreshSeconds(HWND dialog_handle, int refresh_seconds)
+void SetInteger(HWND dialog, int control_id, int value)
 {
     wchar_t buffer[32]{};
-    _snwprintf_s(buffer, _countof(buffer), _TRUNCATE, L"%d", refresh_seconds);
-    SetDlgItemTextW(dialog_handle, IDC_EDIT_REFRESH_SECONDS, buffer);
+    _snwprintf_s(buffer, _countof(buffer), _TRUNCATE, L"%d", value);
+    SetDlgItemTextW(dialog, control_id, buffer);
 }
 
-void SetCodexOfficialRefreshSeconds(HWND dialog_handle, int refresh_seconds)
+std::wstring SourceModeFromIndex(LRESULT index)
 {
-    wchar_t buffer[32]{};
-    _snwprintf_s(buffer, _countof(buffer), _TRUNCATE, L"%d", refresh_seconds);
-    SetDlgItemTextW(dialog_handle, IDC_EDIT_CODEX_OFFICIAL_REFRESH, buffer);
-}
-
-void SetControlVisible(HWND dialog_handle, int control_id, bool visible)
-{
-    const HWND control_handle = GetDlgItem(dialog_handle, control_id);
-    if (control_handle != nullptr)
+    if (index == 1)
     {
-        ShowWindow(control_handle, visible ? SW_SHOW : SW_HIDE);
+        return kCodexSourceModeLocal;
     }
+    if (index == 2)
+    {
+        return kCodexSourceModeOff;
+    }
+    return kCodexSourceModeAuto;
 }
 
-std::wstring GetCodexQuotaModeByIndex(LRESULT selected_index)
+int SourceModeIndex(const std::wstring& mode)
 {
-    if (selected_index == 1)
-    {
-        return kCodexQuotaModeOfficial;
-    }
-    if (selected_index == 2)
-    {
-        return kCodexQuotaModeOff;
-    }
-    return kCodexQuotaModeLocal;
-}
-
-int GetCodexQuotaModeIndex(const std::wstring& mode)
-{
-    if (mode == kCodexQuotaModeOfficial)
+    if (mode == kCodexSourceModeLocal)
     {
         return 1;
     }
-    if (mode == kCodexQuotaModeOff)
+    if (mode == kCodexSourceModeOff)
     {
         return 2;
     }
     return 0;
 }
 
-const ProviderDefinition* GetSelectedProvider(HWND dialog_handle)
+void SetDraftControls(HWND dialog, const OptionsDialogProviderDraft& draft)
 {
-    const HWND provider_combo = GetDlgItem(dialog_handle, IDC_COMBO_PROVIDER);
-    if (provider_combo == nullptr)
-    {
-        return &GetDefaultProviderDefinition();
-    }
+    SetDlgItemTextW(dialog, IDC_EDIT_API_KEY, draft.api_key_plaintext.c_str());
+    SetInteger(dialog, IDC_EDIT_REFRESH_SECONDS, draft.refresh_seconds);
+    SetInteger(dialog, IDC_EDIT_CODEX_REFRESH_SECONDS, draft.refresh_seconds);
 
-    const auto& providers = GetSupportedProviderDefinitions();
-    const LRESULT selected_index = SendMessageW(provider_combo, CB_GETCURSEL, 0, 0);
-    if (selected_index < 0 || static_cast<size_t>(selected_index) >= providers.size())
-    {
-        return &GetDefaultProviderDefinition();
-    }
+    SendDlgItemMessageW(dialog, IDC_COMBO_CURRENCY, CB_SETCURSEL,
+        draft.currency_preference == L"USD" ? 1 : 0, 0);
+    SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_SETCURSEL,
+        SourceModeIndex(draft.source_mode), 0);
 
-    return &providers[static_cast<size_t>(selected_index)];
+    CheckDlgButton(dialog, IDC_CHECK_BALANCE, draft.IsItemEnabled(kDeepSeekBalanceItemId) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_CHECK_TODAY_SPEND, draft.IsItemEnabled(kDeepSeekTodaySpendItemId) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_CHECK_CODEX_FIVE_HOUR, draft.IsItemEnabled(kCodexFiveHourItemId) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_CHECK_CODEX_WEEKLY, draft.IsItemEnabled(kCodexWeeklyItemId) ? BST_CHECKED : BST_UNCHECKED);
 }
 
-void UpdateProviderDependentLabels(HWND dialog_handle)
-{
-    const ProviderDefinition* provider = GetSelectedProvider(dialog_handle);
-    if (provider == nullptr)
-    {
-        return;
-    }
-
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_API_KEY, provider->api_key_label.c_str());
-}
-
-void UpdateProviderSections(HWND dialog_handle)
-{
-    const ProviderDefinition* provider = GetSelectedProvider(dialog_handle);
-    const ProviderDialogSections sections = GetProviderDialogSections(provider == nullptr ? L"" : provider->id);
-
-    SetControlVisible(dialog_handle, IDC_STATIC_API_KEY, sections.show_api_key);
-    SetControlVisible(dialog_handle, IDC_EDIT_API_KEY, sections.show_api_key);
-    SetControlVisible(dialog_handle, IDC_STATIC_CURRENCY, sections.show_currency);
-    SetControlVisible(dialog_handle, IDC_COMBO_CURRENCY, sections.show_currency);
-    SetControlVisible(dialog_handle, IDC_STATIC_REFRESH_SECONDS, sections.show_refresh_seconds);
-    SetControlVisible(dialog_handle, IDC_EDIT_REFRESH_SECONDS, sections.show_refresh_seconds);
-    SetControlVisible(dialog_handle, IDC_CHECK_BALANCE, sections.show_balance_items);
-    SetControlVisible(dialog_handle, IDC_CHECK_TODAY_SPEND, sections.show_balance_items);
-    SetControlVisible(dialog_handle, IDC_STATIC_CODEX_QUOTA_MODE, sections.show_codex_quota_items);
-    SetControlVisible(dialog_handle, IDC_COMBO_CODEX_QUOTA_MODE, sections.show_codex_quota_items);
-    SetControlVisible(dialog_handle, IDC_STATIC_CODEX_OFFICIAL_REFRESH, sections.show_codex_quota_items);
-    SetControlVisible(dialog_handle, IDC_EDIT_CODEX_OFFICIAL_REFRESH, sections.show_codex_quota_items);
-    SetControlVisible(dialog_handle, IDC_STATIC_CODEX_FIVE_HOUR, false);
-    SetControlVisible(dialog_handle, IDC_EDIT_CODEX_FIVE_HOUR, false);
-    SetControlVisible(dialog_handle, IDC_STATIC_CODEX_WEEKLY, false);
-    SetControlVisible(dialog_handle, IDC_EDIT_CODEX_WEEKLY, false);
-    SetControlVisible(dialog_handle, IDC_CHECK_CODEX_FIVE_HOUR, sections.show_codex_quota_items);
-    SetControlVisible(dialog_handle, IDC_CHECK_CODEX_WEEKLY, sections.show_codex_quota_items);
-}
-
-void InitializeDialogControls(HWND dialog_handle, const OptionsDialogData& data)
-{
-    SetWindowTextW(dialog_handle, L"TokenMonitor \x8BBE\x7F6E");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_PROVIDER, L"AI \x63D0\x4F9B\x5546");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_REFRESH_SECONDS, L"\x5237\x65B0\x95F4\x9694\xFF08\x79D2\xFF09");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_CURRENCY, L"\x8D27\x5E01\x663E\x793A");
-    SetDlgItemTextW(dialog_handle, IDC_CHECK_BALANCE, L"\x542F\x7528 AI\x4F59\x989D");
-    SetDlgItemTextW(dialog_handle, IDC_CHECK_TODAY_SPEND, L"\x542F\x7528 AI\x65E5");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_CODEX_QUOTA_MODE, L"Codex \x8BFB\x53D6\x6A21\x5F0F");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_CODEX_OFFICIAL_REFRESH, L"\x5B98\x65B9\x63A5\x53E3\x95F4\x9694\xFF08\x79D2\xFF09");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_CODEX_FIVE_HOUR, L"Codex 5 \x5C0F\x65F6\x540E\x5907\x503C");
-    SetDlgItemTextW(dialog_handle, IDC_STATIC_CODEX_WEEKLY, L"Codex \x5468\x540E\x5907\x503C");
-    SetDlgItemTextW(dialog_handle, IDC_CHECK_CODEX_FIVE_HOUR, L"\x542F\x7528 CX5");
-    SetDlgItemTextW(dialog_handle, IDC_CHECK_CODEX_WEEKLY, L"\x542F\x7528 CX\x5468");
-    SetDlgItemTextW(dialog_handle, IDOK, L"\x786E\x5B9A");
-    SetDlgItemTextW(dialog_handle, IDCANCEL, L"\x53D6\x6D88");
-
-    SetDlgItemTextW(dialog_handle, IDC_EDIT_API_KEY, data.api_key_plaintext.c_str());
-    SetRefreshSeconds(dialog_handle, data.refresh_seconds);
-    SetCodexOfficialRefreshSeconds(dialog_handle, data.codex_official_refresh_seconds);
-    SetDlgItemTextW(dialog_handle, IDC_EDIT_CODEX_FIVE_HOUR, data.codex_quotas.five_hour_text.c_str());
-    SetDlgItemTextW(dialog_handle, IDC_EDIT_CODEX_WEEKLY, data.codex_quotas.weekly_text.c_str());
-
-    const HWND provider_combo = GetDlgItem(dialog_handle, IDC_COMBO_PROVIDER);
-    if (provider_combo != nullptr)
-    {
-        SendMessageW(provider_combo, CB_RESETCONTENT, 0, 0);
-        const auto& providers = GetSupportedProviderDefinitions();
-        int selected_index = 0;
-        const std::wstring normalized_provider_id = NormalizeProviderId(data.provider);
-        for (size_t index = 0; index < providers.size(); ++index)
-        {
-            SendMessageW(provider_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(providers[index].display_name.c_str()));
-            if (_wcsicmp(providers[index].id.c_str(), normalized_provider_id.c_str()) == 0)
-            {
-                selected_index = static_cast<int>(index);
-            }
-        }
-        SendMessageW(provider_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_index), 0);
-    }
-
-    const HWND currency_combo = GetDlgItem(dialog_handle, IDC_COMBO_CURRENCY);
-    if (currency_combo != nullptr)
-    {
-        SendMessageW(currency_combo, CB_RESETCONTENT, 0, 0);
-        SendMessageW(currency_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"CNY"));
-        SendMessageW(currency_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"USD"));
-        const LRESULT selected_index = _wcsicmp(data.currency_preference.c_str(), L"USD") == 0 ? 1 : 0;
-        SendMessageW(currency_combo, CB_SETCURSEL, static_cast<WPARAM>(selected_index), 0);
-    }
-
-    CheckDlgButton(dialog_handle, IDC_CHECK_BALANCE, data.enabled_items.balance ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dialog_handle, IDC_CHECK_TODAY_SPEND, data.enabled_items.today_spend ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dialog_handle, IDC_CHECK_CODEX_FIVE_HOUR, data.enabled_items.codex_five_hour ? BST_CHECKED : BST_UNCHECKED);
-    CheckDlgButton(dialog_handle, IDC_CHECK_CODEX_WEEKLY, data.enabled_items.codex_weekly ? BST_CHECKED : BST_UNCHECKED);
-
-    const HWND codex_mode_combo = GetDlgItem(dialog_handle, IDC_COMBO_CODEX_QUOTA_MODE);
-    if (codex_mode_combo != nullptr)
-    {
-        SendMessageW(codex_mode_combo, CB_RESETCONTENT, 0, 0);
-        SendMessageW(codex_mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x4EC5\x672C\x5730\x65E5\x5FD7\xFF08\x5B89\x5168\x9ED8\x8BA4\xFF09"));
-        SendMessageW(codex_mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x5B98\x65B9\x63A5\x53E3\x4F18\x5148\xFF08\x6700\x51C6\xFF09"));
-        SendMessageW(codex_mode_combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\x5173\x95ED"));
-        SendMessageW(codex_mode_combo, CB_SETCURSEL, static_cast<WPARAM>(GetCodexQuotaModeIndex(data.codex_quota_mode)), 0);
-    }
-
-    UpdateProviderDependentLabels(dialog_handle);
-    UpdateProviderSections(dialog_handle);
-}
-
-void SaveDialogControls(HWND dialog_handle, OptionsDialogData* data)
+void SaveControlsToDraft(HWND dialog, OptionsDialogData* data, const std::wstring& provider_id)
 {
     if (data == nullptr)
     {
         return;
     }
+    OptionsDialogProviderDraft& draft = data->EnsureProviderDraft(provider_id);
+    draft.api_key_plaintext = GetControlText(dialog, IDC_EDIT_API_KEY);
+    draft.currency_preference = SendDlgItemMessageW(dialog, IDC_COMBO_CURRENCY, CB_GETCURSEL, 0, 0) == 1 ? L"USD" : L"CNY";
+    draft.source_mode = SourceModeFromIndex(SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_GETCURSEL, 0, 0));
 
-    const ProviderDefinition* provider = GetSelectedProvider(dialog_handle);
-    data->provider = provider == nullptr ? GetDefaultProviderDefinition().id : provider->id;
-    data->api_key_plaintext = GetDialogItemText(dialog_handle, IDC_EDIT_API_KEY);
-
-    const std::wstring refresh_text = GetDialogItemText(dialog_handle, IDC_EDIT_REFRESH_SECONDS);
-    int refresh_seconds = _wtoi(refresh_text.c_str());
-    if (refresh_seconds < 5)
+    const int refresh_control = provider_id == kCodexProviderId ? IDC_EDIT_CODEX_REFRESH_SECONDS : IDC_EDIT_REFRESH_SECONDS;
+    int refresh_seconds = _wtoi(GetControlText(dialog, refresh_control).c_str());
+    if (provider_id == kCodexProviderId)
     {
-        refresh_seconds = 30;
+        draft.refresh_seconds = refresh_seconds < 60 ? kDefaultCodexRefreshSeconds : std::clamp(refresh_seconds, 60, 3600);
     }
-    data->refresh_seconds = std::clamp(refresh_seconds, 5, 3600);
-
-    const std::wstring official_refresh_text = GetDialogItemText(dialog_handle, IDC_EDIT_CODEX_OFFICIAL_REFRESH);
-    int official_refresh_seconds = _wtoi(official_refresh_text.c_str());
-    if (official_refresh_seconds < 60)
+    else
     {
-        official_refresh_seconds = kDefaultCodexOfficialRefreshSeconds;
-    }
-    data->codex_official_refresh_seconds = std::clamp(official_refresh_seconds, 60, 3600);
-
-    const HWND currency_combo = GetDlgItem(dialog_handle, IDC_COMBO_CURRENCY);
-    if (currency_combo != nullptr)
-    {
-        const LRESULT selected_index = SendMessageW(currency_combo, CB_GETCURSEL, 0, 0);
-        data->currency_preference = selected_index == 1 ? L"USD" : L"CNY";
+        draft.refresh_seconds = refresh_seconds < 5 ? kDefaultDeepSeekRefreshSeconds : std::clamp(refresh_seconds, 5, 3600);
     }
 
-    const HWND codex_mode_combo = GetDlgItem(dialog_handle, IDC_COMBO_CODEX_QUOTA_MODE);
-    if (codex_mode_combo != nullptr)
-    {
-        data->codex_quota_mode = GetCodexQuotaModeByIndex(SendMessageW(codex_mode_combo, CB_GETCURSEL, 0, 0));
-    }
-
-    data->codex_quotas.five_hour_text = GetDialogItemText(dialog_handle, IDC_EDIT_CODEX_FIVE_HOUR);
-    data->codex_quotas.weekly_text = GetDialogItemText(dialog_handle, IDC_EDIT_CODEX_WEEKLY);
-    data->enabled_items.balance = IsDlgButtonChecked(dialog_handle, IDC_CHECK_BALANCE) == BST_CHECKED;
-    data->enabled_items.today_spend = IsDlgButtonChecked(dialog_handle, IDC_CHECK_TODAY_SPEND) == BST_CHECKED;
-    data->enabled_items.month_spend = false;
-    data->enabled_items.codex_five_hour = IsDlgButtonChecked(dialog_handle, IDC_CHECK_CODEX_FIVE_HOUR) == BST_CHECKED;
-    data->enabled_items.codex_weekly = IsDlgButtonChecked(dialog_handle, IDC_CHECK_CODEX_WEEKLY) == BST_CHECKED;
+    draft.SetItemEnabled(kDeepSeekBalanceItemId, IsDlgButtonChecked(dialog, IDC_CHECK_BALANCE) == BST_CHECKED);
+    draft.SetItemEnabled(kDeepSeekTodaySpendItemId, IsDlgButtonChecked(dialog, IDC_CHECK_TODAY_SPEND) == BST_CHECKED);
+    draft.SetItemEnabled(kCodexFiveHourItemId, IsDlgButtonChecked(dialog, IDC_CHECK_CODEX_FIVE_HOUR) == BST_CHECKED);
+    draft.SetItemEnabled(kCodexWeeklyItemId, IsDlgButtonChecked(dialog, IDC_CHECK_CODEX_WEEKLY) == BST_CHECKED);
 }
 
-INT_PTR CALLBACK OptionsDialogProc(HWND dialog_handle, UINT message, WPARAM w_param, LPARAM l_param)
+const ProviderDefinition* SelectedProvider(HWND dialog)
 {
-    switch (message)
+    const auto& providers = GetSupportedProviderDefinitions();
+    const LRESULT index = SendDlgItemMessageW(dialog, IDC_COMBO_PROVIDER, CB_GETCURSEL, 0, 0);
+    if (index < 0 || static_cast<size_t>(index) >= providers.size())
     {
-    case WM_INITDIALOG:
+        return &GetDefaultProviderDefinition();
+    }
+    return &providers[static_cast<size_t>(index)];
+}
+
+RECT DluRect(HWND dialog, int x, int y, int width, int height)
+{
+    RECT rect{x, y, x + width, y + height};
+    MapDialogRect(dialog, &rect);
+    return rect;
+}
+
+void SetBounds(HWND dialog, int control_id, int x, int y, int width, int height, bool visible)
+{
+    const HWND control = GetDlgItem(dialog, control_id);
+    if (control == nullptr)
+    {
+        return;
+    }
+    if (!visible)
+    {
+        ShowWindow(control, SW_HIDE);
+        return;
+    }
+    const RECT rect = DluRect(dialog, x, y, width, height);
+    SetWindowPos(control, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+        SWP_NOACTIVATE | SWP_NOZORDER);
+    ShowWindow(control, SW_SHOW);
+}
+
+const ConnectionBinding* FindBinding(ProviderConnectionField field)
+{
+    for (const ConnectionBinding& binding : kConnectionBindings)
+    {
+        if (binding.field == field)
+        {
+            return &binding;
+        }
+    }
+    return nullptr;
+}
+
+const DisplayBinding* FindBinding(ProviderDisplayItem item)
+{
+    for (const DisplayBinding& binding : kDisplayBindings)
+    {
+        if (binding.item == item)
+        {
+            return &binding;
+        }
+    }
+    return nullptr;
+}
+
+void ApplyLayout(HWND dialog)
+{
+    const ProviderDefinition& provider = *SelectedProvider(dialog);
+    const ProviderDialogLayout& layout = GetProviderDialogLayout(provider.id);
+    for (const ConnectionBinding& binding : kConnectionBindings)
+    {
+        SetBounds(dialog, binding.label_id, 0, 0, 0, 0, false);
+        SetBounds(dialog, binding.input_id, 0, 0, 0, 0, false);
+    }
+    for (const DisplayBinding& binding : kDisplayBindings)
+    {
+        SetBounds(dialog, binding.control_id, 0, 0, 0, 0, false);
+    }
+    ShowWindow(GetDlgItem(dialog, IDC_STATIC_PROVIDER_HINT), SW_HIDE);
+
+    SetWindowTextW(dialog, L"TokenMonitor \u8BBE\u7F6E");
+    SetDlgItemTextW(dialog, IDC_STATIC_PROVIDER, L"AI \u63D0\u4F9B\u5546");
+    SetDlgItemTextW(dialog, IDC_STATIC_CONNECTION_SECTION, L"\u8FDE\u63A5\u8BBE\u7F6E");
+    SetDlgItemTextW(dialog, IDC_STATIC_DISPLAY_SECTION, L"\u663E\u793A\u9879");
+    SetDlgItemTextW(dialog, IDOK, L"\u786E\u5B9A");
+    SetDlgItemTextW(dialog, IDCANCEL, L"\u53D6\u6D88");
+    SetBounds(dialog, IDC_STATIC_PROVIDER, kMarginXDlu, 10, kSectionWidthDlu, 8, true);
+    SetBounds(dialog, IDC_COMBO_PROVIDER, kMarginXDlu, kProviderComboYDlu, kSectionWidthDlu, kProviderComboHeightDlu, true);
+    SetBounds(dialog, IDC_STATIC_CONNECTION_SECTION, kMarginXDlu, kConnectionSectionYDlu, kSectionWidthDlu, 8, true);
+
+    for (const ConnectionFieldPlacement& placement : BuildConnectionFieldPlacements(layout))
+    {
+        const ConnectionBinding* binding = FindBinding(placement.field);
+        if (binding == nullptr)
+        {
+            continue;
+        }
+        const int x = placement.full_width ? kMarginXDlu : (placement.column == 0 ? kMarginXDlu : kRightColumnXDlu);
+        const int width = placement.full_width ? kSectionWidthDlu : kHalfWidthDlu;
+        const int label_y = kConnectionSectionYDlu + kFieldBlockOffsetYDlu + placement.row * kFieldRowStepDlu;
+        SetDlgItemTextW(dialog, binding->label_id, GetConnectionFieldLabel(placement.field, provider.api_key_label).c_str());
+        SetBounds(dialog, binding->label_id, x, label_y, width, 8, true);
+        SetBounds(dialog, binding->input_id, x, label_y + kFieldControlOffsetYDlu, width, binding->input_height_dlu, true);
+    }
+
+    const int connection_rows = (std::max)(1, CountConnectionRows(layout));
+    const int connection_bottom = kConnectionSectionYDlu + kFieldBlockOffsetYDlu +
+        (connection_rows - 1) * kFieldRowStepDlu + kFieldControlOffsetYDlu + kVisibleControlHeightDlu;
+    const int display_y = connection_bottom + kDisplaySectionGapYDlu;
+    SetBounds(dialog, IDC_STATIC_DISPLAY_SECTION, kMarginXDlu, display_y, kSectionWidthDlu, 8, true);
+    for (const DisplayItemPlacement& placement : BuildDisplayItemPlacements(layout))
+    {
+        const DisplayBinding* binding = FindBinding(placement.item);
+        if (binding == nullptr)
+        {
+            continue;
+        }
+        const int x = placement.column == 0 ? kMarginXDlu : kRightColumnXDlu;
+        const int y = display_y + kDisplayRowOffsetYDlu + placement.row * kDisplayRowStepDlu;
+        SetDlgItemTextW(dialog, binding->control_id, GetDisplayItemLabel(placement.item, provider.taskbar_prefix).c_str());
+        SetBounds(dialog, binding->control_id, x, y, kHalfWidthDlu, 10, true);
+    }
+
+    const int buttons_y = display_y + kDisplayRowOffsetYDlu + (std::max)(1, CountDisplayRows(layout)) * kDisplayRowStepDlu + kButtonGapYDlu;
+    SetBounds(dialog, IDOK, kOkButtonXDlu, buttons_y, kButtonWidthDlu, kButtonHeightDlu, true);
+    SetBounds(dialog, IDCANCEL, kCancelButtonXDlu, buttons_y, kButtonWidthDlu, kButtonHeightDlu, true);
+
+    RECT client{};
+    RECT window{};
+    GetClientRect(dialog, &client);
+    GetWindowRect(dialog, &window);
+    const RECT desired = DluRect(dialog, 0, 0, kDialogClientWidthDlu, buttons_y + kButtonHeightDlu + kDialogBottomMarginDlu);
+    const int non_client_height = (window.bottom - window.top) - (client.bottom - client.top);
+    SetWindowPos(dialog, nullptr, 0, 0, window.right - window.left, desired.bottom + non_client_height,
+        SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER);
+}
+
+void InitializeDialog(HWND dialog, OptionsDialogData* data)
+{
+    const auto& providers = GetSupportedProviderDefinitions();
+    const std::wstring selected_id = ResolveOptionsProviderId(data->selected_provider);
+    int selected_index = 0;
+    for (size_t index = 0; index < providers.size(); ++index)
+    {
+        SendDlgItemMessageW(dialog, IDC_COMBO_PROVIDER, CB_ADDSTRING, 0,
+            reinterpret_cast<LPARAM>(providers[index].display_name.c_str()));
+        if (providers[index].id == selected_id)
+        {
+            selected_index = static_cast<int>(index);
+        }
+    }
+    SendDlgItemMessageW(dialog, IDC_COMBO_PROVIDER, CB_SETCURSEL, selected_index, 0);
+
+    SendDlgItemMessageW(dialog, IDC_COMBO_CURRENCY, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"CNY"));
+    SendDlgItemMessageW(dialog, IDC_COMBO_CURRENCY, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"USD"));
+    SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u81EA\u52A8"));
+    SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u4EC5\u672C\u5730"));
+    SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"\u5173\u95ED"));
+
+    SetDraftControls(dialog, data->EnsureProviderDraft(selected_id));
+    ApplyLayout(dialog);
+}
+
+INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM w_param, LPARAM l_param)
+{
+    if (message == WM_INITDIALOG)
     {
         auto* data = reinterpret_cast<OptionsDialogData*>(l_param);
-        SetWindowLongPtrW(dialog_handle, DWLP_USER, l_param);
+        auto* state = new DialogState{};
+        state->data = data;
         if (data != nullptr)
         {
-            InitializeDialogControls(dialog_handle, *data);
+            state->active_provider = ResolveOptionsProviderId(data->selected_provider);
+            InitializeDialog(dialog, data);
         }
+        SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
         return TRUE;
     }
-    case WM_COMMAND:
-        switch (LOWORD(w_param))
+    if (message == WM_COMMAND)
+    {
+        auto* state = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+        if (LOWORD(w_param) == IDOK)
         {
-        case IDOK:
-        {
-            auto* data = reinterpret_cast<OptionsDialogData*>(GetWindowLongPtrW(dialog_handle, DWLP_USER));
-            SaveDialogControls(dialog_handle, data);
-            EndDialog(dialog_handle, IDOK);
-            return TRUE;
-        }
-        case IDCANCEL:
-            EndDialog(dialog_handle, IDCANCEL);
-            return TRUE;
-        case IDC_COMBO_PROVIDER:
-            if (HIWORD(w_param) == CBN_SELCHANGE)
+            if (state != nullptr && state->data != nullptr)
             {
-                UpdateProviderDependentLabels(dialog_handle);
-                UpdateProviderSections(dialog_handle);
+                SaveControlsToDraft(dialog, state->data, state->active_provider);
+                state->data->selected_provider = state->active_provider;
             }
+            EndDialog(dialog, IDOK);
             return TRUE;
-        default:
-            break;
         }
-        break;
-    default:
-        break;
+        if (LOWORD(w_param) == IDCANCEL)
+        {
+            EndDialog(dialog, IDCANCEL);
+            return TRUE;
+        }
+        if (LOWORD(w_param) == IDC_COMBO_PROVIDER && HIWORD(w_param) == CBN_SELCHANGE && state != nullptr && state->data != nullptr)
+        {
+            SaveControlsToDraft(dialog, state->data, state->active_provider);
+            state->active_provider = SelectedProvider(dialog)->id;
+            SetDraftControls(dialog, state->data->SelectProviderDraft(state->active_provider));
+            ApplyLayout(dialog);
+            return TRUE;
+        }
     }
-
+    if (message == WM_NCDESTROY)
+    {
+        delete reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+        SetWindowLongPtrW(dialog, DWLP_USER, 0);
+    }
     return FALSE;
 }
+}
+
+std::wstring ResolveOptionsProviderId(const std::wstring& provider_id)
+{
+    const ProviderDefinition* provider = FindProviderDefinition(provider_id);
+    return provider == nullptr ? GetDefaultProviderDefinition().id : provider->id;
 }
 
 bool ShowPluginOptionsDialog(HWND parent_window, HINSTANCE instance_handle, OptionsDialogData* data)
@@ -301,11 +381,6 @@ bool ShowPluginOptionsDialog(HWND parent_window, HINSTANCE instance_handle, Opti
     {
         return false;
     }
-
-    return DialogBoxParamW(
-        instance_handle,
-        MAKEINTRESOURCEW(IDD_OPTIONS_DIALOG),
-        parent_window,
-        OptionsDialogProc,
+    return DialogBoxParamW(instance_handle, MAKEINTRESOURCEW(IDD_OPTIONS_DIALOG), parent_window, DialogProc,
         reinterpret_cast<LPARAM>(data)) == IDOK;
 }

@@ -1,15 +1,43 @@
 #include "ProviderCatalog.h"
 
 #include "PluginSettings.h"
+#include "../providers/codex/CodexProvider.h"
+#include "../providers/deepseek/DeepSeekProvider.h"
 
+#include <algorithm>
 #include <cwchar>
 
 namespace
 {
-const std::vector<ProviderDefinition> kSupportedProviders = {
-    {L"deepseek", L"DeepSeek", L"DS", L"DeepSeek API Key", true, true, true, true, true, false},
-    {L"codex", L"Codex", L"CX", L"", false, false, false, false, false, true},
-};
+std::vector<ProviderDefinition> BuildSupportedProviders()
+{
+    ProviderDefinition deepseek;
+    deepseek.id = L"deepseek";
+    deepseek.display_name = L"DeepSeek";
+    deepseek.taskbar_prefix = L"DS";
+    deepseek.api_key_label = L"DeepSeek API Key";
+    deepseek.supports_remote_balance = true;
+    deepseek.supports_daily_spend = true;
+    deepseek.requires_api_key = true;
+    deepseek.supports_currency_preference = true;
+    deepseek.supports_refresh_interval = true;
+    deepseek.supported_item_ids = {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId};
+    deepseek.settings_fields = {L"api_key_encrypted", L"currency_preference", L"refresh_seconds"};
+    deepseek.factory = CreateDeepSeekProviderAdapter;
+
+    ProviderDefinition codex;
+    codex.id = L"codex";
+    codex.display_name = L"Codex";
+    codex.taskbar_prefix = L"CX";
+    codex.supports_codex_quotas = true;
+    codex.supported_item_ids = {kCodexFiveHourItemId, kCodexWeeklyItemId};
+    codex.settings_fields = {L"source_mode", L"refresh_seconds"};
+    codex.factory = CreateCodexProviderAdapter;
+    codex.refresh_seconds_resolver = ResolveCodexProviderRefreshSeconds;
+    return {deepseek, codex};
+}
+
+const std::vector<ProviderDefinition> kSupportedProviders = BuildSupportedProviders();
 }
 
 const std::vector<ProviderDefinition>& GetSupportedProviderDefinitions()
@@ -57,20 +85,13 @@ std::wstring NormalizeProviderId(const std::wstring& provider_id)
 
 std::wstring ResolveBalanceProviderId(const PluginSettings& settings)
 {
-    if (!settings.enabled_items.balance && !settings.enabled_items.today_spend)
+    const ProviderSettingsEntry* deepseek = settings.FindProviderSettingsEntry(kDeepSeekProviderId);
+    if (deepseek == nullptr ||
+        (!deepseek->IsItemEnabled(kDeepSeekBalanceItemId) && !deepseek->IsItemEnabled(kDeepSeekTodaySpendItemId)))
     {
         return {};
     }
-
-    if (const ProviderDefinition* definition = FindProviderDefinition(settings.provider))
-    {
-        if (definition->supports_remote_balance)
-        {
-            return definition->id;
-        }
-    }
-
-    return GetDefaultBalanceProviderDefinition().id;
+    return kDeepSeekProviderId;
 }
 
 ProviderDialogSections GetProviderDialogSections(const std::wstring& provider_id)
@@ -88,4 +109,25 @@ ProviderDialogSections GetProviderDialogSections(const std::wstring& provider_id
     sections.show_balance_items = definition->supports_remote_balance || definition->supports_daily_spend;
     sections.show_codex_quota_items = definition->supports_codex_quotas;
     return sections;
+}
+
+bool HasAnyEnabledProviderItem(const ProviderDefinition& definition, const ProviderSettingsEntry& settings)
+{
+    for (const std::wstring& item_id : definition.supported_item_ids)
+    {
+        if (settings.IsItemEnabled(item_id))
+        {
+            return true;
+        }
+    }
+    return false;
+}
+
+int ResolveProviderRefreshSeconds(const ProviderDefinition& definition, const ProviderSettingsEntry& settings)
+{
+    if (definition.refresh_seconds_resolver != nullptr)
+    {
+        return definition.refresh_seconds_resolver(settings);
+    }
+    return (std::max)(1, settings.refresh_seconds);
 }

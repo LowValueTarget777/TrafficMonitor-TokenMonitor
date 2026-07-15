@@ -1,4 +1,4 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
+<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|Win32">
@@ -167,8 +167,12 @@
     <ClInclude Include="..\TokenMonitor\core\PluginSettings.h" />
     <ClInclude Include="..\TokenMonitor\core\ProviderCatalog.h" />
     <ClInclude Include="..\TokenMonitor\core\ProviderTypes.h" />
-    <ClInclude Include="..\TokenMonitor\core\UsageMonitorService.h" />
+    <ClInclude Include="..\TokenMonitor\core\ProviderMonitorService.h" />
+    <ClInclude Include="..\TokenMonitor\ProviderDialogLayout.h" />
+    <ClInclude Include="..\TokenMonitor\PluginPresentation.h" />
     <ClInclude Include="..\TokenMonitor\providers\deepseek\DeepSeekProvider.h" />
+    <ClInclude Include="..\TokenMonitor\providers\codex\CodexProvider.h" />
+    <ClInclude Include="..\TokenMonitor\util\CodexAppServerClient.h" />
     <ClInclude Include="..\TokenMonitor\util\CodexQuotaReader.h" />
     <ClInclude Include="..\TokenMonitor\util\SecurityUtils.h" />
     <ClInclude Include="..\TokenMonitor\util\StringUtils.h" />
@@ -180,13 +184,18 @@
     <ClCompile Include="..\TokenMonitor\core\DailySpendCalculator.cpp" />
     <ClCompile Include="..\TokenMonitor\core\JsonUtils.cpp" />
     <ClCompile Include="..\TokenMonitor\core\ProviderCatalog.cpp" />
-    <ClCompile Include="..\TokenMonitor\core\UsageMonitorService.cpp" />
+    <ClCompile Include="..\TokenMonitor\core\ProviderMonitorService.cpp" />
+    <ClCompile Include="..\TokenMonitor\ProviderDialogLayout.cpp" />
+    <ClCompile Include="..\TokenMonitor\PluginPresentation.cpp" />
     <ClCompile Include="..\TokenMonitor\providers\deepseek\DeepSeekProvider.cpp" />
+    <ClCompile Include="..\TokenMonitor\providers\codex\CodexProvider.cpp" />
+    <ClCompile Include="..\TokenMonitor\util\CodexAppServerClient.cpp" />
     <ClCompile Include="..\TokenMonitor\util\CodexQuotaReader.cpp" />
     <ClCompile Include="..\TokenMonitor\util\SecurityUtils.cpp" />
     <ClCompile Include="..\TokenMonitor\util\StringUtils.cpp" />
     <ClCompile Include="..\TokenMonitor\util\TimeUtils.cpp" />
     <ClCompile Include="..\TokenMonitor\util\WinHttpClient.cpp" />
+    <ClCompile Include="ConfigurationPresentationTests.cpp" />
     <ClCompile Include="TokenMonitorTests.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

@@ -85,6 +85,35 @@ bool DecodeBase64(const std::wstring& input, std::vector<BYTE>* output, std::wst
     output->resize(required_size);
     return true;
 }
+
+class SensitiveNarrowBuffer
+{
+public:
+    ~SensitiveNarrowBuffer()
+    {
+        if (!value.empty())
+        {
+            SecureZeroMemory(value.data(), value.size());
+        }
+    }
+
+    std::string value;
+};
+
+class SensitiveLocalBlob
+{
+public:
+    ~SensitiveLocalBlob()
+    {
+        if (value.pbData != nullptr)
+        {
+            SecureZeroMemory(value.pbData, value.cbData);
+            LocalFree(value.pbData);
+        }
+    }
+
+    DATA_BLOB value{};
+};
 }
 
 bool EncryptStringForCurrentUser(const std::wstring& plaintext, std::wstring* encrypted_base64, std::wstring* error_message)
@@ -153,8 +182,10 @@ bool DecryptStringForCurrentUser(const std::wstring& encrypted_base64, std::wstr
         return false;
     }
 
-    const std::string utf8_plaintext(reinterpret_cast<const char*>(output_blob.pbData), output_blob.cbData);
-    *plaintext = Utf8ToWide(utf8_plaintext);
-    LocalFree(output_blob.pbData);
+    SensitiveLocalBlob sensitive_output;
+    sensitive_output.value = output_blob;
+    SensitiveNarrowBuffer utf8_plaintext;
+    utf8_plaintext.value.assign(reinterpret_cast<const char*>(output_blob.pbData), output_blob.cbData);
+    *plaintext = Utf8ToWide(utf8_plaintext.value);
     return true;
 }

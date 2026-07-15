@@ -1,20 +1,31 @@
-﻿#include "../TokenMonitor/core/ConfigStore.h"
+#include "../TokenMonitor/core/ConfigStore.h"
 #include "../TokenMonitor/core/DailySpendCalculator.h"
 #include "../TokenMonitor/core/ProviderCatalog.h"
-#include "../TokenMonitor/core/UsageMonitorService.h"
+#include "../TokenMonitor/core/ProviderMonitorService.h"
+#include "../TokenMonitor/ProviderDialogLayout.h"
+#include "../TokenMonitor/OptionsDlg.cpp"
 #include "../TokenMonitor/providers/deepseek/DeepSeekProvider.h"
+#include "../TokenMonitor/providers/codex/CodexProvider.h"
+#include "../TokenMonitor/util/CodexAppServerClient.h"
 #include "../TokenMonitor/util/CodexQuotaReader.h"
 #include "../TokenMonitor/util/SecurityUtils.h"
 
+#include <algorithm>
 #include <chrono>
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <map>
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <type_traits>
+#include <vector>
+
+void RunConfigurationPresentationTests();
 
 namespace
 {
@@ -40,6 +51,25 @@ void WaitUntil(const std::function<bool()>& condition, int timeout_ms, const std
     throw std::runtime_error(failure_message);
 }
 
+void AssertSourceOrderEquals(
+    const std::vector<CodexQuotaReadSource>& actual,
+    const std::vector<CodexQuotaReadSource>& expected,
+    const std::string& message)
+{
+    if (actual.size() != expected.size())
+    {
+        throw std::runtime_error(message);
+    }
+
+    for (size_t index = 0; index < actual.size(); ++index)
+    {
+        if (actual[index] != expected[index])
+        {
+            throw std::runtime_error(message);
+        }
+    }
+}
+
 class FakeProvider : public IProviderAdapter
 {
 public:
@@ -48,12 +78,7 @@ public:
     {
     }
 
-    bool SupportsExactUsage() const override
-    {
-        return false;
-    }
-
-    ProviderPollResult PollBalance() override
+    ProviderPollResult Poll() override
     {
         return callback_();
     }
@@ -61,6 +86,131 @@ public:
 private:
     std::function<ProviderPollResult()> callback_;
 };
+
+struct MonitorFakeState
+{
+    std::mutex mutex;
+    std::map<std::wstring, int> construct_counts;
+    std::map<std::wstring, int> poll_counts;
+    std::map<std::wstring, std::function<ProviderPollResult()>> callbacks;
+};
+
+MonitorFakeState* g_monitor_fake_state = nullptr;
+
+std::unique_ptr<IProviderAdapter> CreateMonitorFakeProvider(const std::wstring& provider_id)
+{
+    {
+        std::lock_guard<std::mutex> lock(g_monitor_fake_state->mutex);
+        ++g_monitor_fake_state->construct_counts[provider_id];
+    }
+
+    return std::make_unique<FakeProvider>([provider_id]() {
+        std::function<ProviderPollResult()> callback;
+        {
+            std::lock_guard<std::mutex> lock(g_monitor_fake_state->mutex);
+            ++g_monitor_fake_state->poll_counts[provider_id];
+            callback = g_monitor_fake_state->callbacks[provider_id];
+        }
+        return callback();
+    });
+}
+
+std::unique_ptr<IProviderAdapter> CreateDeepSeekMonitorFake(const ProviderSettingsEntry&, std::wstring*)
+{
+    return CreateMonitorFakeProvider(L"deepseek");
+}
+
+std::unique_ptr<IProviderAdapter> CreateCodexMonitorFake(const ProviderSettingsEntry&, std::wstring*)
+{
+    return CreateMonitorFakeProvider(L"codex");
+}
+
+std::vector<ProviderDefinition> BuildMonitorFakeDefinitions()
+{
+    ProviderDefinition deepseek;
+    deepseek.id = L"deepseek";
+    deepseek.display_name = L"DeepSeek";
+    deepseek.supported_item_ids = {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId};
+    deepseek.settings_fields = {L"api_key_encrypted", L"currency_preference", L"refresh_seconds"};
+    deepseek.factory = CreateDeepSeekMonitorFake;
+
+    ProviderDefinition codex;
+    codex.id = L"codex";
+    codex.display_name = L"Codex";
+    codex.supported_item_ids = {kCodexFiveHourItemId, kCodexWeeklyItemId};
+    codex.settings_fields = {L"source_mode", L"refresh_seconds"};
+    codex.factory = CreateCodexMonitorFake;
+    return {deepseek, codex};
+}
+
+ProviderPollResult MakeBalanceSuccess(double balance, long long fetched_at_unix = 1000)
+{
+    ProviderPollResult result;
+    result.success = true;
+    result.source_name = L"fake-balance";
+    result.fetched_at_unix = fetched_at_unix;
+    result.balance = ProviderBalanceSnapshot{};
+    result.balance->currency = L"CNY";
+    result.balance->total_balance = balance;
+    result.balance->topped_up_balance = balance;
+    result.balance->is_available = true;
+    result.balance->fetched_at = L"2026-05-09 10:00:00";
+    return result;
+}
+
+ProviderPollResult MakeCodexSuccess(bool has_five_hour, bool has_weekly, long long fetched_at_unix = 1000)
+{
+    ProviderPollResult result;
+    result.success = true;
+    result.source_name = L"fake-codex";
+    result.fetched_at_unix = fetched_at_unix;
+    if (has_five_hour)
+    {
+        result.five_hour.availability = MetricAvailability::Available;
+        result.five_hour.used_percent = 25;
+        result.five_hour.remaining_percent = 75;
+        result.five_hour.duration_minutes = 300;
+    }
+    if (has_weekly)
+    {
+        result.weekly.availability = MetricAvailability::Available;
+        result.weekly.used_percent = 60;
+        result.weekly.remaining_percent = 40;
+        result.weekly.duration_minutes = 10080;
+    }
+    return result;
+}
+
+LoadedConfiguration BuildMonitorConfiguration(
+    const std::wstring& selected_provider,
+    bool deepseek_enabled,
+    bool codex_enabled,
+    int deepseek_refresh_seconds = 30,
+    int codex_refresh_seconds = 30)
+{
+    LoadedConfiguration configuration;
+    configuration.settings.selected_provider = selected_provider;
+
+    ProviderSettingsEntry& deepseek = configuration.settings.EnsureProviderSettingsEntry(L"deepseek");
+    deepseek.enabled_item_ids.clear();
+    deepseek.SetItemEnabled(kDeepSeekBalanceItemId, deepseek_enabled);
+    deepseek.SetItemEnabled(kDeepSeekTodaySpendItemId, deepseek_enabled);
+    deepseek.refresh_seconds = deepseek_refresh_seconds;
+
+    ProviderSettingsEntry& codex = configuration.settings.EnsureProviderSettingsEntry(L"codex");
+    codex.enabled_item_ids.clear();
+    codex.SetItemEnabled(kCodexFiveHourItemId, codex_enabled);
+    codex.SetItemEnabled(kCodexWeeklyItemId, codex_enabled);
+    codex.refresh_seconds = codex_refresh_seconds;
+    return configuration;
+}
+
+int ReadCount(const std::map<std::wstring, int>& counts, const std::wstring& provider_id, MonitorFakeState* state)
+{
+    std::lock_guard<std::mutex> lock(state->mutex);
+    const auto found = counts.find(provider_id);
+    return found == counts.end() ? 0 : found->second;
+}
 
 void TestDailySpendCalculator()
 {
@@ -80,6 +230,13 @@ void TestDailySpendCalculator()
     Assert(second_result.state.today_spend == 2.5, "spend delta calculation failed");
     Assert(second_result.persisted_state.last_day_key == L"2026-05-09", "day state should persist after daily update");
 
+    ProviderBalanceSnapshot unchanged_snapshot = second_snapshot;
+    unchanged_snapshot.fetched_at = L"2026-05-09 11:30:00";
+    const DailySpendUpdateResult unchanged_result = UpdateDailySpendState(second_result.persisted_state, unchanged_snapshot, L"2026-05-09", unchanged_snapshot.fetched_at);
+    Assert(!unchanged_result.balance_increased, "unchanged balance should not be treated as a top-up");
+    Assert(unchanged_result.state.today_spend == 2.5, "unchanged balance should preserve accumulated daily spend");
+    Assert(unchanged_result.state.opening_balance == 100.0, "unchanged balance should preserve the daily baseline");
+
     ProviderBalanceSnapshot increased_snapshot = first_snapshot;
     increased_snapshot.total_balance = 102.0;
     increased_snapshot.fetched_at = L"2026-05-09 12:00:00";
@@ -95,105 +252,6 @@ void TestDailySpendCalculator()
     Assert(next_day_result.state.today_spend == 0.0, "new day should reset today spend");
     Assert(next_day_result.state.opening_balance == 101.0, "new day opening balance mismatch");
 
-    const MonthlySpendUpdateResult first_month_result = UpdateMonthlySpendState({}, first_snapshot, L"2026-05", first_snapshot.fetched_at);
-    Assert(first_month_result.state.month_spend == 0.0, "initial month spend should be zero");
-
-    const MonthlySpendUpdateResult second_month_result = UpdateMonthlySpendState(first_month_result.persisted_state, second_snapshot, L"2026-05", second_snapshot.fetched_at);
-    Assert(second_month_result.state.month_spend == 2.5, "month spend delta calculation failed");
-    Assert(second_month_result.persisted_state.last_month_key == L"2026-05", "month state should persist after monthly update");
-
-    const MonthlySpendUpdateResult combined_state_result = UpdateMonthlySpendState(second_result.persisted_state, second_snapshot, L"2026-05", second_snapshot.fetched_at);
-    Assert(combined_state_result.persisted_state.last_day_key == L"2026-05-09", "monthly update should preserve day state");
-
-    const MonthlySpendUpdateResult increased_month_result = UpdateMonthlySpendState(second_month_result.persisted_state, increased_snapshot, L"2026-05", increased_snapshot.fetched_at);
-    Assert(increased_month_result.balance_increased, "month balance increase should be detected");
-    Assert(increased_month_result.state.month_spend == 0.0, "month spend should reset after balance increase");
-
-    const MonthlySpendUpdateResult next_month_result = UpdateMonthlySpendState(increased_month_result.persisted_state, next_day_snapshot, L"2026-06", next_day_snapshot.fetched_at);
-    Assert(next_month_result.state.month_spend == 0.0, "new month should reset month spend");
-    Assert(next_month_result.state.opening_balance == 101.0, "new month opening balance mismatch");
-}
-
-void TestConfigStoreRoundTrip()
-{
-    LoadedConfiguration configuration;
-    configuration.settings.provider = L"deepseek";
-    configuration.settings.refresh_seconds = 45;
-    configuration.settings.currency_preference = L"USD";
-    configuration.settings.codex_quota_mode = L"official";
-    configuration.settings.codex_official_refresh_seconds = 180;
-    configuration.settings.enabled_items.balance = false;
-    configuration.settings.enabled_items.today_spend = true;
-    configuration.settings.enabled_items.month_spend = true;
-    configuration.settings.enabled_items.codex_five_hour = true;
-    configuration.settings.enabled_items.codex_weekly = true;
-    configuration.settings.codex_quotas.five_hour_text = L"37%";
-    configuration.settings.codex_quotas.weekly_text = L"82%";
-    configuration.persisted_state.last_day_key = L"2026-05-09";
-    configuration.persisted_state.opening_balance = 12.34;
-    configuration.persisted_state.last_month_key = L"2026-05";
-    configuration.persisted_state.month_opening_balance = 18.76;
-    configuration.persisted_state.last_balance_snapshot = 9.87;
-
-    std::wstring encrypted_key;
-    std::wstring error_message;
-    Assert(EncryptStringForCurrentUser(L"sk-test-123", &encrypted_key, &error_message), "failed to encrypt api key");
-    configuration.settings.api_key_encrypted = encrypted_key;
-
-    const std::filesystem::path test_path = std::filesystem::current_path() / L"trafficmonitor_deepseek_test_config.json";
-    Assert(SaveConfiguration(test_path.wstring(), configuration, &error_message), "failed to save config");
-
-    const LoadedConfiguration loaded = LoadConfiguration(test_path.wstring(), &error_message);
-    Assert(loaded.settings.refresh_seconds == 45, "refresh seconds mismatch");
-    Assert(loaded.settings.currency_preference == L"USD", "currency preference mismatch");
-    Assert(loaded.settings.codex_quota_mode == L"official", "Codex quota mode mismatch");
-    Assert(loaded.settings.codex_official_refresh_seconds == 180, "Codex official refresh seconds mismatch");
-    Assert(!loaded.settings.enabled_items.balance, "balance item flag mismatch");
-    Assert(loaded.settings.enabled_items.month_spend, "month item flag mismatch");
-    Assert(loaded.settings.enabled_items.codex_five_hour, "Codex five-hour flag mismatch");
-    Assert(loaded.settings.enabled_items.codex_weekly, "Codex weekly flag mismatch");
-    Assert(loaded.settings.codex_quotas.five_hour_text == L"37%", "Codex five-hour value mismatch");
-    Assert(loaded.settings.codex_quotas.weekly_text == L"82%", "Codex weekly value mismatch");
-    Assert(loaded.persisted_state.last_day_key == L"2026-05-09", "persisted day key mismatch");
-    Assert(loaded.persisted_state.last_month_key == L"2026-05", "persisted month key mismatch");
-    Assert(loaded.persisted_state.opening_balance == 12.34, "opening balance mismatch");
-    Assert(loaded.persisted_state.month_opening_balance == 18.76, "month opening balance mismatch");
-
-    std::wstring decrypted_key;
-    Assert(DecryptStringForCurrentUser(loaded.settings.api_key_encrypted, &decrypted_key, &error_message), "failed to decrypt api key");
-    Assert(decrypted_key == L"sk-test-123", "api key round trip mismatch");
-
-    std::filesystem::remove(test_path);
-}
-
-void TestConfigStoreNormalizesCodexQuotaMode()
-{
-    const std::filesystem::path test_path = std::filesystem::current_path() / L"trafficmonitor_codex_mode_test_config.json";
-    {
-        std::ofstream output(test_path, std::ios::binary | std::ios::trunc);
-        output << R"({"provider":"deepseek","codex_quota_mode":"unexpected"})";
-    }
-
-    std::wstring error_message;
-    const LoadedConfiguration loaded = LoadConfiguration(test_path.wstring(), &error_message);
-    Assert(loaded.settings.codex_quota_mode == L"local", "invalid Codex quota mode should normalize to local");
-
-    std::filesystem::remove(test_path);
-}
-
-void TestConfigStoreNormalizesCodexOfficialRefreshSeconds()
-{
-    const std::filesystem::path test_path = std::filesystem::current_path() / L"trafficmonitor_codex_refresh_test_config.json";
-    {
-        std::ofstream output(test_path, std::ios::binary | std::ios::trunc);
-        output << R"({"provider":"deepseek","codex_official_refresh_seconds":15})";
-    }
-
-    std::wstring error_message;
-    const LoadedConfiguration loaded = LoadConfiguration(test_path.wstring(), &error_message);
-    Assert(loaded.settings.codex_official_refresh_seconds == 120, "unsafe Codex official refresh interval should normalize to default");
-
-    std::filesystem::remove(test_path);
 }
 
 void TestDeepSeekResponseParsing()
@@ -202,13 +260,37 @@ void TestDeepSeekResponseParsing()
         R"({"is_available":true,"balance_infos":[{"currency":"USD","total_balance":"10.00","granted_balance":"1.00","topped_up_balance":"9.00"},{"currency":"CNY","total_balance":"80.50","granted_balance":"5.00","topped_up_balance":"75.50"}]})";
     const ProviderPollResult valid_result = ParseDeepSeekBalanceResponse(valid_json, L"CNY");
     Assert(valid_result.success, "valid DeepSeek response should parse");
-    Assert(valid_result.snapshot.currency == L"CNY", "currency preference should select CNY");
-    Assert(valid_result.snapshot.total_balance == 80.50, "total balance parse mismatch");
+    Assert(valid_result.balance.has_value(), "valid DeepSeek response should include a balance");
+    Assert(valid_result.balance->currency == L"CNY", "currency preference should select CNY");
+    Assert(valid_result.balance->total_balance == 80.50, "total balance parse mismatch");
+    Assert(valid_result.five_hour.availability == MetricAvailability::NotProvided, "DeepSeek should not return a five-hour quota");
+    Assert(valid_result.weekly.availability == MetricAvailability::NotProvided, "DeepSeek should not return a weekly quota");
 
     const std::string invalid_json =
         R"({"is_available":true,"balance_infos":[{"currency":"CNY","granted_balance":"5.00","topped_up_balance":"75.50"}]})";
     const ProviderPollResult invalid_result = ParseDeepSeekBalanceResponse(invalid_json, L"CNY");
     Assert(!invalid_result.success, "missing total_balance should fail parsing");
+}
+
+void TestDeepSeekAdapterRetainsEncryptedSecretUntilPoll()
+{
+    ProviderSettingsEntry settings;
+    settings.api_key_encrypted = L"not-valid-dpapi-ciphertext";
+    settings.currency_preference = L"CNY";
+
+    std::wstring error_message;
+    const std::unique_ptr<IProviderAdapter> adapter = CreateDeepSeekProviderAdapter(settings, &error_message);
+
+    Assert(adapter != nullptr, "DeepSeek adapter construction must not decrypt or retain a plaintext API key");
+    Assert(error_message.empty(), "retaining an encrypted DeepSeek secret should not report a construction error");
+}
+
+void TestProviderAdaptersSharePollContract()
+{
+    static_assert(std::is_same_v<decltype(&DeepSeekProvider::Poll), ProviderPollResult (DeepSeekProvider::*)()>);
+    static_assert(std::is_same_v<decltype(&CodexProvider::Poll), ProviderPollResult (CodexProvider::*)()>);
+    static_assert(std::is_base_of_v<IProviderAdapter, DeepSeekProvider>);
+    static_assert(std::is_base_of_v<IProviderAdapter, CodexProvider>);
 }
 
 void TestProviderCatalog()
@@ -222,19 +304,24 @@ void TestProviderCatalog()
     Assert(deepseek->taskbar_prefix == L"DS", "deepseek taskbar prefix mismatch");
     Assert(deepseek->supports_remote_balance, "deepseek should support remote balance polling");
     Assert(!deepseek->supports_codex_quotas, "deepseek should not expose Codex quota settings");
+    Assert(deepseek->factory != nullptr, "deepseek should own its adapter factory");
+    Assert(std::find(deepseek->supported_item_ids.begin(), deepseek->supported_item_ids.end(), kDeepSeekBalanceItemId) != deepseek->supported_item_ids.end(), "deepseek should declare balance support");
 
     const ProviderDefinition* codex = FindProviderDefinition(L"codex");
     Assert(codex != nullptr, "codex provider should be registered");
+    Assert(codex->factory != nullptr, "codex should own its adapter factory");
+    Assert(std::find(codex->supported_item_ids.begin(), codex->supported_item_ids.end(), kCodexWeeklyItemId) != codex->supported_item_ids.end(), "codex should declare weekly quota support");
     Assert(codex->display_name == L"Codex", "codex display name mismatch");
     Assert(codex->taskbar_prefix == L"CX", "codex taskbar prefix mismatch");
     Assert(!codex->supports_remote_balance, "codex should not use remote balance polling");
     Assert(codex->supports_codex_quotas, "codex should expose local quota settings");
-    Assert(ResolveBalanceProviderId(PluginSettings{}) == L"deepseek", "default balance provider should be deepseek");
+    PluginSettings default_settings;
+    default_settings.EnsureProviderSettingsEntry(kDeepSeekProviderId);
+    Assert(ResolveBalanceProviderId(default_settings) == L"deepseek", "default balance provider should be deepseek");
 
     PluginSettings codex_page_settings;
-    codex_page_settings.provider = L"codex";
-    codex_page_settings.enabled_items.balance = true;
-    codex_page_settings.enabled_items.today_spend = true;
+    codex_page_settings.selected_provider = L"codex";
+    codex_page_settings.EnsureProviderSettingsEntry(kDeepSeekProviderId);
     Assert(ResolveBalanceProviderId(codex_page_settings) == L"deepseek", "Codex settings page should not stop DeepSeek balance polling");
 
     const ProviderDialogSections deepseek_sections = GetProviderDialogSections(L"deepseek");
@@ -250,46 +337,148 @@ void TestProviderCatalog()
     Assert(NormalizeProviderId(L"unknown-provider") == L"deepseek", "unknown provider should normalize to default");
 }
 
-void TestCodexQuotaHeaderParsing()
+void TestCodexCatalogUsesConfiguredRefreshInterval()
 {
-    const std::string header_log =
-        R"(Request completed method=POST url=https://chatgpt.com/backend-api/codex/responses status=200 OK headers={"x-codex-plan-type": "plus", "x-codex-primary-used-percent": "19", "x-codex-secondary-used-percent": "42", "x-codex-primary-window-minutes": "300", "x-codex-secondary-window-minutes": "10080", "x-codex-primary-reset-after-seconds": "13509", "x-codex-secondary-reset-after-seconds": "346739", "x-codex-primary-reset-at": "1778418445", "x-codex-secondary-reset-at": "1778751676"} version=HTTP/1.1)";
+    const ProviderDefinition* codex = FindProviderDefinition(L"codex");
+    Assert(codex != nullptr, "codex provider should be registered for refresh normalization");
 
-    CodexQuotaSnapshot snapshot;
-    std::wstring error_message;
-    Assert(ParseCodexQuotaSnapshotFromLogEntry(header_log, 1778404938, &snapshot, &error_message), "header-based Codex quota parsing should succeed");
-    Assert(snapshot.has_data, "header-based Codex quota snapshot should contain data");
-    Assert(snapshot.plan_type == L"plus", "Codex plan type mismatch");
-    Assert(snapshot.five_hour.used_percent == 19, "five-hour used percent mismatch");
-    Assert(snapshot.five_hour.remaining_percent == 81, "five-hour remaining percent mismatch");
-    Assert(snapshot.weekly.used_percent == 42, "weekly used percent mismatch");
-    Assert(snapshot.weekly.remaining_percent == 58, "weekly remaining percent mismatch");
+    ProviderSettingsEntry settings;
+    settings.id = kCodexProviderId;
+    settings.source_mode = kCodexSourceModeAuto;
+    settings.refresh_seconds = 240;
+    Assert(ResolveProviderRefreshSeconds(*codex, settings) == 240, "Codex scheduling should use its configured interval");
+
+    settings.refresh_seconds = 30;
+    Assert(ResolveProviderRefreshSeconds(*codex, settings) == 60, "Codex scheduling should clamp to the safe minimum");
 }
 
-void TestCodexQuotaWebsocketParsing()
+void TestProviderDialogLayoutMetadata()
 {
-    const std::string websocket_log =
-        R"(websocket event: {"type":"codex.rate_limits","plan_type":"plus","rate_limits":{"allowed":true,"limit_reached":false,"primary":{"used_percent":1,"window_minutes":300,"reset_after_seconds":16070,"reset_at":1778418445},"secondary":{"used_percent":39,"window_minutes":10080,"reset_after_seconds":349301,"reset_at":1778751676}},"credits":null})";
+    const ProviderDialogLayout& deepseek = GetProviderDialogLayout(L"deepseek");
+    Assert(deepseek.connection_fields.size() == 3, "DeepSeek should expose three connection fields");
+    Assert(deepseek.connection_fields[0] == ProviderConnectionField::ApiKey, "DeepSeek field order should start with API key");
+    Assert(deepseek.connection_fields[1] == ProviderConnectionField::RefreshSeconds, "DeepSeek should expose refresh seconds");
+    Assert(deepseek.connection_fields[2] == ProviderConnectionField::CurrencyPreference, "DeepSeek should expose currency preference");
+    Assert(deepseek.display_items.size() == 2, "DeepSeek should expose two display items");
+    Assert(deepseek.display_items[0] == ProviderDisplayItem::Balance, "DeepSeek should expose balance toggle");
+    Assert(deepseek.display_items[1] == ProviderDisplayItem::TodaySpend, "DeepSeek should expose today spend toggle");
+    Assert(deepseek.hint_text.empty(), "DeepSeek should not show a provider hint");
 
-    CodexQuotaSnapshot snapshot;
-    std::wstring error_message;
-    Assert(ParseCodexQuotaSnapshotFromLogEntry(websocket_log, 1778400454, &snapshot, &error_message), "websocket-based Codex quota parsing should succeed");
-    Assert(snapshot.has_data, "websocket-based Codex quota snapshot should contain data");
-    Assert(snapshot.five_hour.remaining_percent == 99, "websocket five-hour remaining percent mismatch");
-    Assert(snapshot.weekly.remaining_percent == 61, "websocket weekly remaining percent mismatch");
+    const ProviderDialogLayout& codex = GetProviderDialogLayout(L"codex");
+    Assert(codex.connection_fields.size() == 2, "Codex should expose two connection fields");
+    Assert(codex.connection_fields[0] == ProviderConnectionField::CodexSourceMode, "Codex should expose quota mode");
+    Assert(codex.connection_fields[1] == ProviderConnectionField::CodexRefreshSeconds, "Codex should expose refresh seconds");
+    Assert(codex.display_items.size() == 2, "Codex should expose two display items");
+    Assert(codex.display_items[0] == ProviderDisplayItem::CodexFiveHour, "Codex should expose CX5 toggle");
+    Assert(codex.display_items[1] == ProviderDisplayItem::CodexWeekly, "Codex should expose weekly toggle");
+    Assert(codex.hint_text.empty(), "Codex v2 page should not show a legacy RPC hint");
 }
 
-void TestCodexQuotaReceivedMessageParsing()
+void TestProviderDialogLayoutPlacements()
 {
-    const std::string websocket_log =
-        R"(Received message {"type":"codex.rate_limits","plan_type":"plus","rate_limits":{"allowed":true,"limit_reached":false,"primary":{"used_percent":12,"window_minutes":300,"reset_after_seconds":16070,"reset_at":1778418445},"secondary":{"used_percent":41,"window_minutes":10080,"reset_after_seconds":349301,"reset_at":1778751676}},"credits":null})";
+    const ProviderDialogLayout& deepseek = GetProviderDialogLayout(L"deepseek");
+    const std::vector<ConnectionFieldPlacement> deepseek_fields = BuildConnectionFieldPlacements(deepseek);
+    Assert(deepseek_fields.size() == 3, "DeepSeek should expose three field placements");
+    Assert(deepseek_fields[0].field == ProviderConnectionField::ApiKey, "DeepSeek placement should start with API key");
+    Assert(deepseek_fields[0].row == 0, "DeepSeek API key should be on row 0");
+    Assert(deepseek_fields[0].column == 0, "DeepSeek API key should start in column 0");
+    Assert(deepseek_fields[0].full_width, "DeepSeek API key should span the full row");
+    Assert(deepseek_fields[1].field == ProviderConnectionField::RefreshSeconds, "DeepSeek second placement should be refresh seconds");
+    Assert(deepseek_fields[1].row == 1, "DeepSeek refresh seconds should be on row 1");
+    Assert(deepseek_fields[1].column == 0, "DeepSeek refresh seconds should be in column 0");
+    Assert(!deepseek_fields[1].full_width, "DeepSeek refresh seconds should use a half-width slot");
+    Assert(deepseek_fields[2].field == ProviderConnectionField::CurrencyPreference, "DeepSeek third placement should be currency preference");
+    Assert(deepseek_fields[2].row == 1, "DeepSeek currency preference should be on row 1");
+    Assert(deepseek_fields[2].column == 1, "DeepSeek currency preference should be in column 1");
+    Assert(!deepseek_fields[2].full_width, "DeepSeek currency preference should use a half-width slot");
+    Assert(CountConnectionRows(deepseek) == 2, "DeepSeek should use two connection rows");
 
-    CodexQuotaSnapshot snapshot;
-    std::wstring error_message;
-    Assert(ParseCodexQuotaSnapshotFromLogEntry(websocket_log, 1778400454, &snapshot, &error_message), "received-message Codex quota parsing should succeed");
-    Assert(snapshot.has_data, "received-message Codex quota snapshot should contain data");
-    Assert(snapshot.five_hour.remaining_percent == 88, "received-message five-hour remaining percent mismatch");
-    Assert(snapshot.weekly.remaining_percent == 59, "received-message weekly remaining percent mismatch");
+    const ProviderDialogLayout& codex = GetProviderDialogLayout(L"codex");
+    const std::vector<ConnectionFieldPlacement> codex_fields = BuildConnectionFieldPlacements(codex);
+    Assert(codex_fields.size() == 2, "Codex should expose two field placements");
+    Assert(codex_fields[0].field == ProviderConnectionField::CodexSourceMode, "Codex placement should start with quota mode");
+    Assert(codex_fields[0].row == 0, "Codex quota mode should be on row 0");
+    Assert(codex_fields[0].column == 0, "Codex quota mode should start in column 0");
+    Assert(codex_fields[0].full_width, "Codex quota mode should span the full row");
+    Assert(codex_fields[1].field == ProviderConnectionField::CodexRefreshSeconds, "Codex second placement should be refresh seconds");
+    Assert(codex_fields[1].row == 1, "Codex refresh seconds should be on row 1");
+    Assert(codex_fields[1].column == 0, "Codex refresh seconds should start in column 0");
+    Assert(codex_fields[1].full_width, "Codex refresh seconds should span the full row");
+    Assert(CountConnectionRows(codex) == 2, "Codex should use two connection rows");
+
+    const std::vector<DisplayItemPlacement> codex_display_items = BuildDisplayItemPlacements(codex);
+    Assert(codex_display_items.size() == 2, "Codex should expose two display item placements");
+    Assert(codex_display_items[0].item == ProviderDisplayItem::CodexFiveHour, "Codex display placement should start with five-hour");
+    Assert(codex_display_items[0].row == 0, "Codex five-hour should be on row 0");
+    Assert(codex_display_items[0].column == 0, "Codex five-hour should be in column 0");
+    Assert(codex_display_items[1].item == ProviderDisplayItem::CodexWeekly, "Codex display placement second item should be weekly");
+    Assert(codex_display_items[1].row == 0, "Codex weekly should be on row 0");
+    Assert(codex_display_items[1].column == 1, "Codex weekly should be in column 1");
+    Assert(CountDisplayRows(codex) == 1, "Codex should use one display row");
+
+    ProviderDialogLayout half_then_full_layout;
+    half_then_full_layout.connection_fields = {
+        ProviderConnectionField::RefreshSeconds,
+        ProviderConnectionField::ApiKey};
+    const std::vector<ConnectionFieldPlacement> half_then_full_fields =
+        BuildConnectionFieldPlacements(half_then_full_layout);
+    Assert(half_then_full_fields.size() == 2, "Synthetic half-then-full layout should produce two placements");
+    Assert(half_then_full_fields[0].field == ProviderConnectionField::RefreshSeconds, "Synthetic half-then-full layout should start with the half-width field");
+
+    Assert(half_then_full_fields[0].row == 0, "Synthetic half-width field should remain on row 0");
+    Assert(half_then_full_fields[0].column == 0, "Synthetic half-width field should occupy the left slot");
+    Assert(!half_then_full_fields[0].full_width, "Synthetic half-width field should not span the row");
+    Assert(half_then_full_fields[1].field == ProviderConnectionField::ApiKey, "Synthetic full-width field should follow the half-width field");
+    Assert(half_then_full_fields[1].row == 1, "Synthetic full-width field should flush onto the next row");
+    Assert(half_then_full_fields[1].column == 0, "Synthetic full-width field should start in column 0");
+    Assert(half_then_full_fields[1].full_width, "Synthetic full-width field should span the row");
+    Assert(CountConnectionRows(half_then_full_layout) == 2, "Synthetic half-then-full layout should report two rows");
+
+    ProviderDialogLayout odd_half_layout;
+    odd_half_layout.connection_fields = {
+        ProviderConnectionField::RefreshSeconds,
+        ProviderConnectionField::CurrencyPreference,
+        ProviderConnectionField::RefreshSeconds};
+    const std::vector<ConnectionFieldPlacement> odd_half_fields = BuildConnectionFieldPlacements(odd_half_layout);
+    Assert(odd_half_fields.size() == 3, "Synthetic odd-half layout should produce three placements");
+    Assert(odd_half_fields[0].row == 0 && odd_half_fields[0].column == 0 && !odd_half_fields[0].full_width, "Synthetic odd-half first field should occupy row 0 column 0");
+    Assert(odd_half_fields[1].row == 0 && odd_half_fields[1].column == 1 && !odd_half_fields[1].full_width, "Synthetic odd-half second field should occupy row 0 column 1");
+    Assert(odd_half_fields[2].row == 1, "Synthetic odd-half trailing field should move to the next row");
+    Assert(odd_half_fields[2].column == 0, "Synthetic odd-half trailing field should remain in the left slot");
+    Assert(!odd_half_fields[2].full_width, "Synthetic odd-half trailing field should remain half-width");
+    Assert(CountConnectionRows(odd_half_layout) == 2, "Synthetic odd-half layout should report two rows");
+
+    const ProviderDialogLayout empty_layout;
+    Assert(BuildConnectionFieldPlacements(empty_layout).empty(), "Empty layout should not produce connection placements");
+    Assert(BuildDisplayItemPlacements(empty_layout).empty(), "Empty layout should not produce display placements");
+    Assert(CountConnectionRows(empty_layout) == 0, "Empty layout should report zero connection rows");
+    Assert(CountDisplayRows(empty_layout) == 0, "Empty layout should report zero display rows");
+}
+
+void TestProviderDialogTextCatalog()
+{
+    Assert(GetConnectionFieldLabel(ProviderConnectionField::ApiKey, L"DeepSeek API Key") == L"DeepSeek API Key", "API key label should preserve provider text");
+    Assert(GetConnectionFieldLabel(ProviderConnectionField::RefreshSeconds, L"") == L"\u5237\u65B0\u95F4\u9694\uFF08\u79D2\uFF09", "Refresh label mismatch");
+    Assert(GetConnectionFieldLabel(ProviderConnectionField::CurrencyPreference, L"") == L"\u8D27\u5E01\u663E\u793A", "Currency label mismatch");
+    Assert(GetConnectionFieldLabel(ProviderConnectionField::CodexSourceMode, L"") == L"\u6765\u6E90\u6A21\u5F0F", "Quota mode label mismatch");
+    Assert(GetConnectionFieldLabel(ProviderConnectionField::CodexRefreshSeconds, L"") == L"\u5237\u65B0\u95F4\u9694\uFF08\u79D2\uFF09", "Codex refresh label mismatch");
+    Assert(GetDisplayItemLabel(ProviderDisplayItem::Balance, L"DS") == L"\u4F59\u989D\uFF08DS\u4F59\u989D\uFF09", "Balance display label mismatch");
+    Assert(GetDisplayItemLabel(ProviderDisplayItem::TodaySpend, L"DS") == L"\u65E5\u6D88\u8017\uFF08DS\u65E5\uFF09", "Today spend display label mismatch");
+    Assert(GetDisplayItemLabel(ProviderDisplayItem::CodexFiveHour, L"CX") == L"5 \u5C0F\u65F6\u989D\u5EA6\uFF08CX5\uFF09", "CX5 display label mismatch");
+    Assert(GetDisplayItemLabel(ProviderDisplayItem::CodexWeekly, L"CX") == L"\u5468\u989D\u5EA6\uFF08CX\u5468\uFF09", "Weekly display label mismatch");
+}
+
+void TestCodexSourceModeIndexMapping()
+{
+    Assert(SourceModeFromIndex(0) == kCodexSourceModeAuto, "mode index 0 should map to auto");
+    Assert(SourceModeFromIndex(1) == kCodexSourceModeLocal, "mode index 1 should map to local");
+    Assert(SourceModeFromIndex(2) == kCodexSourceModeOff, "mode index 2 should map to off");
+    Assert(SourceModeFromIndex(99) == kCodexSourceModeAuto, "unexpected mode indices should fall back to auto");
+
+    Assert(SourceModeIndex(kCodexSourceModeAuto) == 0, "auto mode should map to index 0");
+    Assert(SourceModeIndex(kCodexSourceModeLocal) == 1, "local mode should map to index 1");
+    Assert(SourceModeIndex(kCodexSourceModeOff) == 2, "off mode should map to index 2");
+    Assert(SourceModeIndex(L"unexpected") == 0, "unexpected modes should fall back to auto index");
 }
 
 void TestCodexQuotaSessionJsonParsing()
@@ -307,6 +496,18 @@ void TestCodexQuotaSessionJsonParsing()
     Assert(snapshot.five_hour.remaining_percent == 99, "session five-hour remaining percent mismatch");
     Assert(snapshot.weekly.used_percent == 70, "session weekly used percent mismatch");
     Assert(snapshot.weekly.remaining_percent == 30, "session weekly remaining percent mismatch");
+}
+
+void TestCodexQuotaSessionJsonAcceptsOneWindow()
+{
+    const std::string session_line =
+        R"({"timestamp":"2026-05-14T06:37:42.496Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":7.0,"window_minutes":300,"resets_at":1778758532},"plan_type":"plus"}}})";
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(ParseCodexQuotaSnapshotFromLogEntry(session_line, 0, &snapshot, &error_message), "session token_count with one window should parse");
+    Assert(snapshot.five_hour.remaining_percent == 93, "one-window session five-hour remaining percent mismatch");
+    Assert(snapshot.weekly.remaining_percent == -1, "one-window session should leave weekly unavailable");
 }
 
 void TestCodexQuotaSessionScanUsesLatestSnapshot()
@@ -332,47 +533,254 @@ void TestCodexQuotaSessionScanUsesLatestSnapshot()
     std::filesystem::remove_all(root);
 }
 
-void TestCodexUsageResponseParsing()
+void TestCodexQuotaSessionScanUsesNewestEventAcrossFiles()
 {
-    const std::string usage_response =
-        R"({"plan_type":"plus","rate_limit":{"allowed":true,"limit_reached":false,"primary_window":{"used_percent":26,"limit_window_seconds":18000,"reset_after_seconds":15236,"reset_at":1778758558},"secondary_window":{"used_percent":74,"limit_window_seconds":604800,"reset_after_seconds":8354,"reset_at":1778751676}},"credits":{"object":"credit_summary"}})";
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / L"TokenMonitorCodexSessionTimestampTest";
+    std::filesystem::remove_all(root);
+    const std::filesystem::path session_dir = root / L"sessions" / L"2026" / L"05" / L"14";
+    std::filesystem::create_directories(session_dir);
+    const std::filesystem::path newer_file = session_dir / L"newer-file.jsonl";
+    const std::filesystem::path older_file = session_dir / L"older-file.jsonl";
+
+    {
+        std::ofstream output(newer_file);
+        output << R"({"timestamp":"2026-05-14T06:35:41.948Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":9.0,"window_minutes":300,"resets_at":1778758532},"plan_type":"plus"}}})" << "\n";
+    }
+    {
+        std::ofstream output(older_file);
+        output << R"({"timestamp":"2026-05-14T06:37:42.496Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":2.0,"window_minutes":300,"resets_at":1778758532},"plan_type":"plus"}}})" << "\n";
+    }
+    std::filesystem::last_write_time(newer_file, std::filesystem::file_time_type::clock::now());
+    std::filesystem::last_write_time(older_file, std::filesystem::file_time_type::clock::now() - std::chrono::hours(1));
 
     CodexQuotaSnapshot snapshot;
     std::wstring error_message;
-    Assert(ParseCodexUsageResponse(usage_response, 1778743322, &snapshot, &error_message), "official Codex usage response parsing should succeed");
-    Assert(snapshot.has_data, "official usage snapshot should contain data");
-    Assert(snapshot.plan_type == L"plus", "official usage plan type mismatch");
-    Assert(snapshot.five_hour.used_percent == 26, "official usage five-hour used percent mismatch");
-    Assert(snapshot.five_hour.remaining_percent == 74, "official usage five-hour remaining percent mismatch");
-    Assert(snapshot.five_hour.window_minutes == 300, "official usage five-hour window mismatch");
-    Assert(snapshot.five_hour.reset_after_seconds == 15236, "official usage five-hour reset-after mismatch");
-    Assert(snapshot.five_hour.reset_at_unix == 1778758558, "official usage five-hour reset-at mismatch");
-    Assert(snapshot.weekly.used_percent == 74, "official usage weekly used percent mismatch");
-    Assert(snapshot.weekly.remaining_percent == 26, "official usage weekly remaining percent mismatch");
-    Assert(snapshot.weekly.window_minutes == 10080, "official usage weekly window mismatch");
-    Assert(snapshot.weekly.reset_after_seconds == 8354, "official usage weekly reset-after mismatch");
-    Assert(snapshot.weekly.reset_at_unix == 1778751676, "official usage weekly reset-at mismatch");
-    Assert(snapshot.source_timestamp_unix == 1778743322, "official usage source timestamp mismatch");
+    Assert(TryReadLatestCodexSessionQuotaSnapshot(root.wstring(), &snapshot, &error_message), "session scan should find a valid event across files");
+    Assert(snapshot.source_timestamp_unix == 1778740662, "session scan should choose the newest event timestamp rather than file modification order");
+    Assert(snapshot.five_hour.remaining_percent == 98, "session scan should return the newest event quota");
+
+    std::filesystem::remove_all(root);
 }
 
-void TestCodexQuotaIgnoresFunctionCallNoise()
+void TestCodexQuotaLocalScanFallsBackToArchivedSessions()
 {
-    const std::string noisy_log =
-        R"(websocket event: {"type":"response.output_item.done","item":{"arguments":"{\"command\":\"sqlite3 \\\"$env:USERPROFILE\\\\.codex\\\\logs_2.sqlite\\\" \\\"SELECT * FROM logs WHERE feedback_log_body LIKE '%codex.rate_limits%'\\\"\"}"}})";
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / L"TokenMonitorCodexArchivedSessionTest";
+    std::filesystem::remove_all(root);
+    const std::filesystem::path archived_dir = root / L"archived_sessions";
+    std::filesystem::create_directories(archived_dir);
+    const std::filesystem::path archived_file = archived_dir / L"archived-rollout.jsonl";
+
+    std::ofstream output(archived_file);
+    output << R"({"timestamp":"2026-05-14T06:37:42.496Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":3.0,"window_minutes":300,"resets_at":1778758532},"secondary":{"used_percent":72.0,"window_minutes":10080,"resets_at":1778751676},"plan_type":"plus"}}})" << "\n";
+    output.close();
 
     CodexQuotaSnapshot snapshot;
     std::wstring error_message;
-    Assert(!ParseCodexQuotaSnapshotFromLogEntry(noisy_log, 1778400454, &snapshot, &error_message), "non-quota websocket logs should not parse as quota snapshots");
+    Assert(TryReadLocalCodexQuotaSnapshot(root.wstring(), &snapshot, &error_message), "local quota scan should fall back to archived_sessions");
+    Assert(snapshot.source_name == L"local-archived-session", "archived session scan should identify the archived source");
+    Assert(snapshot.five_hour.remaining_percent == 97, "archived session five-hour remaining percent mismatch");
+    Assert(snapshot.weekly.remaining_percent == 28, "archived session weekly remaining percent mismatch");
+
+    std::filesystem::remove_all(root);
 }
 
-void TestCodexQuotaIgnoresHeaderNoise()
+void TestCodexQuotaModeAwareEntryFallsBackToArchivedSessions()
 {
-    const std::string noisy_log =
-        R"(Received message {"type":"response.output_item.done","item":{"id":"fc_noise","type":"function_call","status":"completed","arguments":"{\"command\":\"sqlite3 \\\"$env:USERPROFILE\\\\.codex\\\\logs_2.sqlite\\\" \\\"SELECT * FROM logs WHERE feedback_log_body LIKE '%Request completed method=POST url=https://chatgpt.com/backend-api/codex/responses status=200 OK headers={\\\"x-codex-primary-used-percent\\\": \\\"19\\\", \\\"x-codex-secondary-used-percent\\\": \\\"42\\\"}%\\\"\\\"\"}"}})";
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / L"TokenMonitorCodexModeAwareArchivedSessionTest";
+    std::filesystem::remove_all(root);
+    const std::filesystem::path archived_dir = root / L"archived_sessions";
+    std::filesystem::create_directories(archived_dir);
+    const std::filesystem::path archived_file = archived_dir / L"archived-rollout.jsonl";
+
+    std::ofstream output(archived_file);
+    output << R"({"timestamp":"2026-05-14T06:37:42.496Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":4.0,"window_minutes":300,"resets_at":1778758532},"secondary":{"used_percent":73.0,"window_minutes":10080,"resets_at":1778751676},"plan_type":"plus"}}})" << "\n";
+    output.close();
 
     CodexQuotaSnapshot snapshot;
     std::wstring error_message;
-    Assert(!ParseCodexQuotaSnapshotFromLogEntry(noisy_log, 1778400454, &snapshot, &error_message), "embedded header snippets inside tool-call logs should not parse as quota snapshots");
+    Assert(TryReadCodexQuotaSnapshotForMode(L"local", root.wstring(), &snapshot, &error_message), "mode-aware local quota entry should fall back to archived_sessions");
+    Assert(snapshot.source_name == L"local-archived-session", "mode-aware local quota entry should keep the archived session source");
+    Assert(snapshot.five_hour.remaining_percent == 96, "mode-aware local quota entry five-hour remaining percent mismatch");
+    Assert(snapshot.weekly.remaining_percent == 27, "mode-aware local quota entry weekly remaining percent mismatch");
+
+    std::filesystem::remove_all(root);
+}
+
+void TestCodexProviderRejectsRepeatedStaleLocalSessionEvent()
+{
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / L"TokenMonitorCodexStaleProviderTest";
+    std::filesystem::remove_all(root);
+    const std::filesystem::path session_dir = root / L"sessions" / L"2026" / L"05" / L"14";
+    std::filesystem::create_directories(session_dir);
+    const std::filesystem::path session_file = session_dir / L"stale-rollout.jsonl";
+
+    std::ofstream output(session_file);
+    output << R"({"timestamp":"2026-05-14T06:37:42.496Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":4.0,"window_minutes":300,"resets_at":1778758532},"secondary":{"used_percent":73.0,"window_minutes":10080,"resets_at":1778751676},"plan_type":"plus"}}})" << "\n";
+    output.close();
+
+    CodexProvider provider(L"local", root.wstring());
+    const ProviderPollResult first = provider.Poll();
+    const ProviderPollResult second = provider.Poll();
+    Assert(!first.success, "Codex provider should reject a local event older than its cache threshold");
+    Assert(!second.success, "rereading the same stale local event must not refresh its age");
+    Assert(first.error_message.find(L"stale") != std::wstring::npos, "stale local event should return a safe summary error");
+
+    std::filesystem::remove_all(root);
+}
+
+void TestCodexProviderKeepsOldLocalSnapshotWithActiveWindow()
+{
+    const std::filesystem::path root = std::filesystem::temp_directory_path() / L"TokenMonitorCodexActiveWindowTest";
+    std::filesystem::remove_all(root);
+    const std::filesystem::path session_dir = root / L"sessions" / L"2026" / L"05" / L"14";
+    std::filesystem::create_directories(session_dir);
+    const std::filesystem::path session_file = session_dir / L"active-window-rollout.jsonl";
+
+    std::ofstream output(session_file);
+    output << R"({"timestamp":"2026-05-14T06:37:42.496Z","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":5.0,"window_minutes":10080,"resets_at":2000000000},"plan_type":"plus"}}})" << "\n";
+    output.close();
+
+    CodexProvider provider(L"local", root.wstring());
+    const ProviderPollResult result = provider.Poll();
+    Assert(result.success, "an old local event with an active quota window should remain usable");
+    Assert(result.weekly.availability == MetricAvailability::Available, "active weekly window should remain available");
+    Assert(result.weekly.remaining_percent == 95, "active weekly window remaining percent mismatch");
+
+    std::filesystem::remove_all(root);
+}
+
+void TestCodexQuotaReadSourceOrderHonorsMode()
+{
+    AssertSourceOrderEquals(
+        BuildCodexQuotaReadSourceOrder(L"auto"),
+        {CodexQuotaReadSource::Rpc, CodexQuotaReadSource::LocalSession, CodexQuotaReadSource::LocalArchivedSession},
+        "auto mode should read RPC, active sessions, then archived sessions");
+
+    AssertSourceOrderEquals(
+        BuildCodexQuotaReadSourceOrder(L"local"),
+        {CodexQuotaReadSource::LocalSession, CodexQuotaReadSource::LocalArchivedSession},
+        "local mode should read active sessions then archived sessions");
+
+    AssertSourceOrderEquals(
+        BuildCodexQuotaReadSourceOrder(L"off"),
+        {},
+        "off mode should not read any source");
+}
+
+void TestCodexRpcTranscriptParsesBothWindows()
+{
+    const std::vector<std::string> stdout_lines = {
+        R"({"id":"initialize_1","result":{}})",
+        R"({"id":"rate_limits_read_1","result":{"planType":"plus","rateLimits":{"primary":{"usedPercent":27,"windowDurationMins":300,"resetsAt":1778758558},"secondary":{"usedPercent":61,"windowDurationMins":10080,"resetsAt":1778751676}}}})"
+    };
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(ParseCodexRpcTranscript(stdout_lines, 1778743322, &snapshot, &error_message), "RPC response with both quota windows should parse");
+    Assert(snapshot.plan_type == L"plus", "RPC plan type mismatch");
+    Assert(snapshot.five_hour.remaining_percent == 73, "RPC five-hour remaining percent mismatch");
+    Assert(snapshot.weekly.remaining_percent == 39, "RPC weekly remaining percent mismatch");
+}
+
+void TestCodexRpcTranscriptAcceptsWeeklyPrimaryWithoutSecondary()
+{
+    const std::vector<std::string> stdout_lines = {
+        R"({"id":"rate_limits_read_1","result":{"rateLimits":{"primary":{"usedPercent":61,"windowDurationMins":10080,"resetsAt":1778751676},"secondary":null}}})"
+    };
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(ParseCodexRpcTranscript(stdout_lines, 1778743322, &snapshot, &error_message), "RPC response with only the weekly primary window should parse");
+    Assert(snapshot.five_hour.remaining_percent == -1, "weekly-only RPC response must leave five-hour unavailable");
+    Assert(snapshot.weekly.remaining_percent == 39, "weekly-only RPC response weekly remaining percent mismatch");
+}
+
+void TestCodexRpcTranscriptAcceptsFiveHourPrimaryWithoutSecondary()
+{
+    const std::vector<std::string> stdout_lines = {
+        R"({"id":"rate_limits_read_1","result":{"rateLimits":{"primary":{"usedPercent":27,"windowDurationMins":300,"resetsAt":1778758558}}}})"
+    };
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(ParseCodexRpcTranscript(stdout_lines, 1778743322, &snapshot, &error_message), "RPC response with only the five-hour primary window should parse");
+    Assert(snapshot.five_hour.remaining_percent == 73, "five-hour-only RPC response remaining percent mismatch");
+    Assert(snapshot.weekly.remaining_percent == -1, "five-hour-only RPC response must leave weekly unavailable");
+}
+
+void TestCodexRpcLimitIdCodexTakesPrecedence()
+{
+    const std::vector<std::string> stdout_lines = {
+        R"({"id":"rate_limits_read_1","result":{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":27,"windowDurationMins":300,"resetsAt":1778758558},"secondary":{"usedPercent":61,"windowDurationMins":10080,"resetsAt":1778751676}}},"rateLimits":{"primary":{"usedPercent":99,"windowDurationMins":300,"resetsAt":1778758558},"secondary":{"usedPercent":99,"windowDurationMins":10080,"resetsAt":1778751676}}}})"
+    };
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(ParseCodexRpcTranscript(stdout_lines, 1778743322, &snapshot, &error_message), "RPC response with codex limit id should parse");
+    Assert(snapshot.five_hour.remaining_percent == 73, "rateLimitsByLimitId.codex should override compatibility rateLimits");
+    Assert(snapshot.weekly.remaining_percent == 39, "rateLimitsByLimitId.codex weekly window should override compatibility rateLimits");
+}
+
+void TestCodexRpcFallsBackWhenLimitIdCodexHasUnknownDurations()
+{
+    const std::vector<std::string> stdout_lines = {
+        R"({"id":"rate_limits_read_1","result":{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":99,"windowDurationMins":60,"resetsAt":1778758558}}},"rateLimits":{"primary":{"usedPercent":27,"windowDurationMins":300,"resetsAt":1778758558},"secondary":{"usedPercent":61,"windowDurationMins":10080,"resetsAt":1778751676}}}})"
+    };
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(ParseCodexRpcTranscript(stdout_lines, 1778743322, &snapshot, &error_message), "compatibility rateLimits should be used when codex limit-id data has no recognized window");
+    Assert(snapshot.five_hour.remaining_percent == 73, "compatibility fallback five-hour remaining percent mismatch");
+    Assert(snapshot.weekly.remaining_percent == 39, "compatibility fallback weekly remaining percent mismatch");
+}
+
+void TestCodexRpcTranscriptIgnoresUnknownDurations()
+{
+    const std::vector<std::string> stdout_lines = {
+        R"({"id":"rate_limits_read_1","result":{"rateLimits":{"primary":{"usedPercent":27,"windowDurationMins":60,"resetsAt":1778758558},"secondary":{"usedPercent":61,"windowDurationMins":1440,"resetsAt":1778751676}}}})"
+    };
+
+    CodexQuotaSnapshot snapshot;
+    std::wstring error_message;
+    Assert(!ParseCodexRpcTranscript(stdout_lines, 1778743322, &snapshot, &error_message), "unknown RPC window durations should not produce a snapshot");
+    Assert(snapshot.five_hour.remaining_percent == -1, "unknown durations must not become five-hour quota");
+    Assert(snapshot.weekly.remaining_percent == -1, "unknown durations must not become weekly quota");
+}
+
+void TestCodexRpcRequestSequenceUsesStatefulInitialization()
+{
+    const std::vector<std::string> request_lines = BuildCodexRpcRequestLines();
+    Assert(request_lines.size() == 3, "rpc request sequence should contain initialize, initialized, and rate-limits requests");
+    Assert(request_lines[0].find("\"method\":\"initialize\"") != std::string::npos, "first rpc request should initialize");
+    Assert(request_lines[0].find("protocolVersion") == std::string::npos, "initialize request should not send protocolVersion");
+    Assert(request_lines[1].find("\"method\":\"initialized\"") != std::string::npos, "second rpc request should send initialized");
+    Assert(request_lines[1].find("notifications/initialized") == std::string::npos, "initialized request should not use the old notification method");
+    Assert(request_lines[2].find("\"method\":\"account/rateLimits/read\"") != std::string::npos, "third rpc request should read rate limits");
+}
+
+void TestCodexRpcSequencerWithholdsRequestsUntilInitializeSucceeds()
+{
+    CodexRpcRequestSequencer sequencer;
+    const std::optional<std::string> initialize_request = sequencer.TakeNextRequest();
+    Assert(initialize_request.has_value() && initialize_request->find("\"method\":\"initialize\"") != std::string::npos, "sequencer should send initialize first");
+    Assert(!sequencer.TakeNextRequest().has_value(), "sequencer must withhold initialized before initialize succeeds");
+
+    sequencer.ObserveResponse(R"({"id":"initialize_1","error":{"code":-1}})");
+    Assert(!sequencer.TakeNextRequest().has_value(), "sequencer must keep requests withheld after initialize failure");
+
+    sequencer.ObserveResponse(R"({"id":"initialize_1","result":{}})");
+    const std::optional<std::string> initialized_request = sequencer.TakeNextRequest();
+    Assert(initialized_request.has_value() && initialized_request->find("\"method\":\"initialized\"") != std::string::npos, "sequencer should release initialized after successful initialize");
+    const std::optional<std::string> rate_limits_request = sequencer.TakeNextRequest();
+    Assert(rate_limits_request.has_value() && rate_limits_request->find("\"method\":\"account/rateLimits/read\"") != std::string::npos, "sequencer should release rate-limits read only after initialized");
+    Assert(!sequencer.TakeNextRequest().has_value(), "sequencer must wait for the rate-limits response before emitting more requests");
+}
+
+void TestCodexRpcDeadlineBoundsCleanupWait()
+{
+    Assert(GetCodexRpcRemainingTimeoutMs(1000, 8000, 8750) == 250, "deadline remaining time mismatch");
+    Assert(BoundCodexRpcWaitToDeadline(1000, 8000, 8750, 2000) == 250, "cleanup wait must not exceed the remaining deadline");
+    Assert(BoundCodexRpcWaitToDeadline(1000, 8000, 9000, 250) == 0, "cleanup wait must be zero after the deadline");
 }
 
 void TestCodexQuotaFreshnessRejectsStaleSnapshot()
@@ -397,126 +805,325 @@ void TestCodexQuotaFreshnessRejectsStaleSnapshot()
     Assert(!IsCodexQuotaSnapshotFresh(stale_snapshot, stale_snapshot.source_timestamp_unix + 4 * 60 * 60, 15 * 60), "old Codex quota snapshot should not be treated as current");
 
     const CodexQuotaSnapshot normalized = NormalizeCodexQuotaSnapshotForTime(stale_snapshot, 1778577930);
-    Assert(normalized.five_hour.used_percent == 1, "expired five-hour window should keep the last observed used percent");
-    Assert(normalized.five_hour.remaining_percent == 99, "expired five-hour window should keep the last observed remaining percent");
+    Assert(normalized.five_hour.used_percent == -1, "expired five-hour window should become unavailable");
+    Assert(normalized.five_hour.remaining_percent == -1, "expired five-hour remaining percent should become unavailable");
     Assert(normalized.five_hour.reset_at_unix == 1778577573, "expired five-hour window should keep the observed reset time");
     Assert(normalized.weekly.used_percent == 45, "weekly window should stay unchanged before its reset time");
     Assert(normalized.weekly.remaining_percent == 55, "weekly remaining percent should stay unchanged before its reset time");
 }
 
-void TestUsageMonitorServiceRetainsLastSuccess()
+void TestProviderMonitorPollsAllEnabledProvidersRegardlessOfSelection()
 {
-    struct SharedState
+    for (const std::wstring& selected_provider : {L"deepseek", L"codex"})
     {
-        std::mutex mutex;
-        int poll_count = 0;
-    };
+        MonitorFakeState state;
+        state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(88.0); };
+        state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+        g_monitor_fake_state = &state;
 
-    auto shared_state = std::make_shared<SharedState>();
-    ProviderFactory factory = [shared_state](const PluginSettings&, std::wstring*) {
-        return std::make_unique<FakeProvider>([shared_state]() {
-            std::lock_guard<std::mutex> lock(shared_state->mutex);
-            ++shared_state->poll_count;
-            if (shared_state->poll_count == 1)
-            {
-                ProviderPollResult success_result;
-                success_result.success = true;
-                success_result.snapshot.currency = L"CNY";
-                success_result.snapshot.total_balance = 100.0;
-                success_result.snapshot.granted_balance = 10.0;
-                success_result.snapshot.topped_up_balance = 90.0;
-                success_result.snapshot.is_available = true;
-                success_result.snapshot.fetched_at = L"2026-05-09 10:00:00";
-                return success_result;
-            }
+        ProviderMonitorService service(BuildMonitorFakeDefinitions());
+        service.ApplyConfiguration(BuildMonitorConfiguration(selected_provider, true, true));
+        service.Start();
 
-            ProviderPollResult failure_result;
-            failure_result.error_message = L"timeout";
-            return failure_result;
-        });
-    };
+        WaitUntil([&service]() {
+            const RuntimeSnapshot snapshot = service.GetSnapshot();
+            const ProviderRuntimeSnapshot* deepseek = FindProviderRuntimeSnapshot(snapshot, L"deepseek");
+            const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+            return deepseek != nullptr && deepseek->has_success && codex != nullptr && codex->has_success;
+        }, 2000, "all enabled providers should be polled regardless of settings-page selection");
 
-    UsageMonitorService service(factory);
-    LoadedConfiguration configuration;
-    service.ApplyConfiguration(configuration);
-    service.Start();
-
-    WaitUntil([&service]() { return service.GetSnapshot().has_success; }, 2000, "service did not produce first success");
-
-    service.RequestImmediateRefresh();
-    WaitUntil([&service]() { return service.GetSnapshot().last_request_failed; }, 2000, "service did not produce failure snapshot");
-
-    const RuntimeSnapshot snapshot = service.GetSnapshot();
-    Assert(snapshot.has_success, "last success should be retained after failure");
-    Assert(snapshot.balance.total_balance == 100.0, "balance should keep the last success value");
-    Assert(snapshot.last_error == L"timeout", "last error should reflect the failure");
-
-    service.Stop();
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        Assert(FindProviderRuntimeSnapshot(snapshot, L"deepseek") != nullptr, "deepseek runtime snapshot should exist");
+        Assert(FindProviderRuntimeSnapshot(snapshot, L"codex") != nullptr, "codex runtime snapshot should exist");
+        service.Stop();
+        g_monitor_fake_state = nullptr;
+    }
 }
 
-void TestUsageMonitorServiceNonBlockingRead()
+void TestProviderMonitorHonorsIndependentRefreshIntervals()
 {
-    ProviderFactory factory = [](const PluginSettings&, std::wstring*) {
-        return std::make_unique<FakeProvider>([]() {
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
-            ProviderPollResult result;
-            result.success = true;
-            result.snapshot.currency = L"CNY";
-            result.snapshot.total_balance = 50.0;
-            result.snapshot.granted_balance = 0.0;
-            result.snapshot.topped_up_balance = 50.0;
-            result.snapshot.is_available = true;
-            result.snapshot.fetched_at = L"2026-05-09 10:00:00";
-            return result;
-        });
-    };
+    MonitorFakeState state;
+    state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(50.0); };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
 
-    UsageMonitorService service(factory);
-    service.ApplyConfiguration({});
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"deepseek", true, true, 1, 2));
     service.Start();
+
+    WaitUntil([&state]() {
+        return ReadCount(state.poll_counts, L"deepseek", &state) >= 3 &&
+            ReadCount(state.poll_counts, L"codex", &state) >= 2;
+    }, 4000, "different refresh intervals should not suppress either provider");
+
+    service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorGetSnapshotDoesNotBlockDuringPoll()
+{
+    MonitorFakeState state;
+    std::atomic<bool> poll_started = false;
+    state.callbacks[L"deepseek"] = [&poll_started]() {
+        poll_started = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        return MakeBalanceSuccess(50.0);
+    };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
+
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"deepseek", true, false));
+    service.Start();
+    WaitUntil([&poll_started]() { return poll_started.load(); }, 1000, "blocking provider poll did not start");
 
     const auto begin = std::chrono::steady_clock::now();
     const RuntimeSnapshot snapshot = service.GetSnapshot();
     const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - begin);
 
-    Assert(!snapshot.has_success, "snapshot should still be empty before the delayed poll completes");
-    Assert(elapsed.count() < 50, "GetSnapshot should not block on background polling");
+    Assert(FindProviderRuntimeSnapshot(snapshot, L"deepseek") == nullptr, "snapshot should still be empty while the first poll blocks");
 
+    Assert(elapsed.count() < 50, "GetSnapshot should not block on provider I/O");
     service.Stop();
+    g_monitor_fake_state = nullptr;
 }
 
-void TestUsageMonitorServicePollsBalanceWhenOptionsProviderIsCodex()
+void TestProviderMonitorKeepsOtherProvidersRefreshingWhileOnePollBlocks()
 {
-    std::wstring observed_provider;
-    ProviderFactory factory = [&observed_provider](const PluginSettings& settings, std::wstring*) {
-        observed_provider = settings.provider;
-        return std::make_unique<FakeProvider>([]() {
-            ProviderPollResult result;
-            result.success = true;
-            result.snapshot.currency = L"CNY";
-            result.snapshot.total_balance = 88.0;
-            result.snapshot.granted_balance = 0.0;
-            result.snapshot.topped_up_balance = 88.0;
-            result.snapshot.is_available = true;
-            result.snapshot.fetched_at = L"2026-05-13 10:00:00";
-            return result;
-        });
+    MonitorFakeState state;
+    std::atomic<bool> deepseek_poll_started = false;
+    state.callbacks[L"deepseek"] = [&deepseek_poll_started]() {
+        deepseek_poll_started = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(3000));
+        return MakeBalanceSuccess(50.0);
     };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
 
-    UsageMonitorService service(factory);
-    LoadedConfiguration configuration;
-    configuration.settings.provider = L"codex";
-    configuration.settings.enabled_items.balance = true;
-    configuration.settings.enabled_items.today_spend = true;
-    service.ApplyConfiguration(configuration);
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"deepseek", true, true, 30, 1));
     service.Start();
-
-    WaitUntil([&service]() { return service.GetSnapshot().has_success; }, 2000, "service should keep polling balance while Codex settings page is selected");
-    const RuntimeSnapshot snapshot = service.GetSnapshot();
-    Assert(snapshot.balance.total_balance == 88.0, "balance polling should still update runtime snapshot");
-    Assert(observed_provider == L"deepseek", "balance polling should use the DeepSeek provider while Codex settings are selected");
+    WaitUntil([&deepseek_poll_started]() { return deepseek_poll_started.load(); }, 1000, "blocking DeepSeek poll did not start");
+    WaitUntil([&state]() {
+        return ReadCount(state.poll_counts, L"codex", &state) >= 2;
+    }, 1800, "Codex should refresh while DeepSeek polling remains blocked");
 
     service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorPartialSuccessReplacesPriorSnapshot()
+{
+    MonitorFakeState state;
+    state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(50.0); };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
+
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"codex", false, true));
+    service.Start();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+        return codex != nullptr && codex->latest_result.five_hour.availability == MetricAvailability::Available;
+    }, 2000, "first Codex poll did not publish both windows");
+
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.callbacks[L"codex"] = []() { return MakeCodexSuccess(false, true, 1010); };
+    }
+    service.RequestImmediateRefresh();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+        return codex != nullptr && codex->latest_result.fetched_at_unix == 1010 &&
+            codex->latest_result.five_hour.availability == MetricAvailability::NotProvided;
+    }, 2000, "second Codex poll did not publish the partial replacement");
+
+    const RuntimeSnapshot snapshot = service.GetSnapshot();
+    const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+    Assert(codex != nullptr, "Codex runtime snapshot should exist after success");
+    Assert(codex->latest_result.five_hour.availability == MetricAvailability::NotProvided, "partial Codex success must clear an older five-hour value");
+    Assert(codex->latest_result.weekly.availability == MetricAvailability::Available, "partial Codex success should keep its current weekly value");
+    service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorFailureRetainsFreshCacheThenExpiresIt()
+{
+    MonitorFakeState state;
+    std::atomic<long long> now_unix = 1000;
+    state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(100.0, 1000); };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
+
+    ProviderMonitorService service(BuildMonitorFakeDefinitions(), [&now_unix]() { return now_unix.load(); });
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"deepseek", true, false, 30, 30));
+    service.Start();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* deepseek = FindProviderRuntimeSnapshot(snapshot, L"deepseek");
+        return deepseek != nullptr && deepseek->has_success;
+    }, 2000, "initial DeepSeek poll did not publish a success");
+
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.callbacks[L"deepseek"] = []() {
+            ProviderPollResult failure;
+            failure.error_message = L"timeout";
+            return failure;
+        };
+    }
+    now_unix = 1300;
+    service.RequestImmediateRefresh();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* deepseek = FindProviderRuntimeSnapshot(snapshot, L"deepseek");
+        return deepseek != nullptr && deepseek->last_request_failed && !deepseek->is_stale;
+    }, 2000, "fresh-cache failure was not published");
+
+    const RuntimeSnapshot fresh_snapshot = service.GetSnapshot();
+    const ProviderRuntimeSnapshot* fresh_failure = FindProviderRuntimeSnapshot(fresh_snapshot, L"deepseek");
+    Assert(fresh_failure != nullptr && fresh_failure->last_request_failed, "provider failure should be recorded");
+    Assert(!fresh_failure->is_stale, "cache age equal to the stale threshold should remain fresh");
+    Assert(fresh_failure->latest_result.balance.has_value(), "fresh failure should retain the last successful balance");
+
+    now_unix = 1301;
+    service.RequestImmediateRefresh();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* deepseek = FindProviderRuntimeSnapshot(snapshot, L"deepseek");
+        return deepseek != nullptr && deepseek->is_stale;
+    }, 2000, "stale-cache failure was not published");
+
+    const RuntimeSnapshot stale_snapshot = service.GetSnapshot();
+    const ProviderRuntimeSnapshot* stale_failure = FindProviderRuntimeSnapshot(stale_snapshot, L"deepseek");
+    Assert(stale_failure != nullptr && stale_failure->is_stale, "cache older than the stale threshold should be stale");
+    Assert(!stale_failure->latest_result.balance.has_value(), "stale provider balance must become unavailable");
+    service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorExpiresCodexCacheFromSourceEventTime()
+{
+    MonitorFakeState state;
+    std::atomic<long long> now_unix = 1299;
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true, 1000); };
+    g_monitor_fake_state = &state;
+
+    ProviderMonitorService service(BuildMonitorFakeDefinitions(), [&now_unix]() { return now_unix.load(); });
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"codex", false, true, 30, 30));
+    service.Start();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+        return codex != nullptr && codex->has_success;
+    }, 2000, "near-expiry Codex source event was not published");
+
+    {
+        std::lock_guard<std::mutex> lock(state.mutex);
+        state.callbacks[L"codex"] = []() {
+            ProviderPollResult failure;
+            failure.error_message = L"refresh failed";
+            return failure;
+        };
+    }
+    now_unix = 1301;
+    service.RequestImmediateRefresh();
+    WaitUntil([&service]() {
+        const RuntimeSnapshot snapshot = service.GetSnapshot();
+        const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+        return codex != nullptr && codex->last_request_failed;
+    }, 2000, "failed Codex refresh was not published");
+
+    const RuntimeSnapshot snapshot = service.GetSnapshot();
+    const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, L"codex");
+    Assert(codex != nullptr && codex->is_stale, "Codex cache must expire from source event time rather than poll receipt time");
+    Assert(!codex->has_success, "expired Codex source data must no longer be UI-visible as successful");
+    Assert(codex->latest_result.five_hour.availability == MetricAvailability::NotProvided, "expired five-hour data must become unavailable immediately");
+    Assert(codex->latest_result.weekly.availability == MetricAvailability::NotProvided, "expired weekly data must become unavailable immediately");
+
+    service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorDoesNotConstructDisabledProviders()
+{
+    MonitorFakeState state;
+    state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(50.0); };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
+
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"deepseek", false, false));
+    service.Start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+
+    Assert(ReadCount(state.construct_counts, L"deepseek", &state) == 0, "disabled DeepSeek provider must not be constructed");
+    Assert(ReadCount(state.construct_counts, L"codex", &state) == 0, "disabled Codex provider must not be constructed");
+    service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorConfigurationChangeRebuildsAdaptersAndRefreshesImmediately()
+{
+    MonitorFakeState state;
+    state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(50.0); };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
+
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"codex", false, true));
+    service.Start();
+    WaitUntil([&state]() {
+        return ReadCount(state.construct_counts, L"codex", &state) >= 1 &&
+            ReadCount(state.poll_counts, L"codex", &state) >= 1;
+    }, 2000, "Codex adapter was not initially constructed and polled");
+    const int initial_codex_poll_count = ReadCount(state.poll_counts, L"codex", &state);
+
+    service.ApplyConfiguration(BuildMonitorConfiguration(L"deepseek", true, true));
+    WaitUntil([&state, initial_codex_poll_count]() {
+        return ReadCount(state.construct_counts, L"codex", &state) >= 2 &&
+            ReadCount(state.construct_counts, L"deepseek", &state) >= 1 &&
+            ReadCount(state.poll_counts, L"codex", &state) > initial_codex_poll_count &&
+            ReadCount(state.poll_counts, L"deepseek", &state) >= 1;
+    }, 2000, "configuration change should rebuild and immediately poll enabled adapters");
+
+    service.Stop();
+    g_monitor_fake_state = nullptr;
+}
+
+void TestProviderMonitorMergesNewPersistedStateIntoStaleOptionsConfiguration()
+{
+    const std::filesystem::path test_path = std::filesystem::current_path() / L"trafficmonitor_stale_options_state_test_config.json";
+    MonitorFakeState state;
+    state.callbacks[L"deepseek"] = []() { return MakeBalanceSuccess(100.0); };
+    state.callbacks[L"codex"] = []() { return MakeCodexSuccess(true, true); };
+    g_monitor_fake_state = &state;
+
+    LoadedConfiguration stale_options = BuildMonitorConfiguration(L"deepseek", true, false);
+    ProviderMonitorService service(BuildMonitorFakeDefinitions());
+    service.SetConfigPath(test_path.wstring());
+    service.ApplyConfiguration(stale_options);
+    service.Start();
+    WaitUntil([&service]() {
+        const LoadedConfiguration current = service.GetConfiguration();
+        return current.persisted_state.provider_states.find(L"deepseek") != current.persisted_state.provider_states.end();
+    }, 2000, "DeepSeek poll did not publish provider persisted state");
+
+    stale_options.settings.selected_provider = L"codex";
+    service.ApplyConfiguration(stale_options);
+
+    const LoadedConfiguration merged = service.GetConfiguration();
+    const auto merged_state = merged.persisted_state.provider_states.find(L"deepseek");
+    Assert(merged_state != merged.persisted_state.provider_states.end(), "stale options must not erase newer monitor state");
+    Assert(!merged_state->second.last_day_key.empty(), "merged provider state should retain the latest daily baseline");
+    service.Stop();
+
+    const LoadedConfiguration reloaded = LoadConfiguration(test_path.wstring());
+    Assert(reloaded.persisted_state.provider_states.find(L"deepseek") != reloaded.persisted_state.provider_states.end(), "merged provider state should persist to disk");
+    std::filesystem::remove(test_path);
+    g_monitor_fake_state = nullptr;
 }
 }
 
@@ -524,24 +1131,46 @@ int main()
 {
     try
     {
+        RunConfigurationPresentationTests();
         TestDailySpendCalculator();
-        TestConfigStoreRoundTrip();
-        TestConfigStoreNormalizesCodexQuotaMode();
-        TestConfigStoreNormalizesCodexOfficialRefreshSeconds();
         TestDeepSeekResponseParsing();
+        TestDeepSeekAdapterRetainsEncryptedSecretUntilPoll();
+        TestProviderAdaptersSharePollContract();
         TestProviderCatalog();
-        TestCodexQuotaHeaderParsing();
-        TestCodexQuotaWebsocketParsing();
-        TestCodexQuotaReceivedMessageParsing();
+        TestCodexCatalogUsesConfiguredRefreshInterval();
+        TestProviderDialogLayoutMetadata();
+        TestProviderDialogLayoutPlacements();
+        TestProviderDialogTextCatalog();
+        TestCodexSourceModeIndexMapping();
         TestCodexQuotaSessionJsonParsing();
+        TestCodexQuotaSessionJsonAcceptsOneWindow();
         TestCodexQuotaSessionScanUsesLatestSnapshot();
-        TestCodexUsageResponseParsing();
-        TestCodexQuotaIgnoresFunctionCallNoise();
-        TestCodexQuotaIgnoresHeaderNoise();
+        TestCodexQuotaSessionScanUsesNewestEventAcrossFiles();
+        TestCodexQuotaLocalScanFallsBackToArchivedSessions();
+        TestCodexQuotaModeAwareEntryFallsBackToArchivedSessions();
+        TestCodexProviderRejectsRepeatedStaleLocalSessionEvent();
+        TestCodexProviderKeepsOldLocalSnapshotWithActiveWindow();
+        TestCodexQuotaReadSourceOrderHonorsMode();
+        TestCodexRpcTranscriptParsesBothWindows();
+        TestCodexRpcTranscriptAcceptsWeeklyPrimaryWithoutSecondary();
+        TestCodexRpcTranscriptAcceptsFiveHourPrimaryWithoutSecondary();
+        TestCodexRpcLimitIdCodexTakesPrecedence();
+        TestCodexRpcFallsBackWhenLimitIdCodexHasUnknownDurations();
+        TestCodexRpcTranscriptIgnoresUnknownDurations();
+        TestCodexRpcRequestSequenceUsesStatefulInitialization();
+        TestCodexRpcSequencerWithholdsRequestsUntilInitializeSucceeds();
+        TestCodexRpcDeadlineBoundsCleanupWait();
         TestCodexQuotaFreshnessRejectsStaleSnapshot();
-        TestUsageMonitorServiceRetainsLastSuccess();
-        TestUsageMonitorServiceNonBlockingRead();
-        TestUsageMonitorServicePollsBalanceWhenOptionsProviderIsCodex();
+        TestProviderMonitorPollsAllEnabledProvidersRegardlessOfSelection();
+        TestProviderMonitorHonorsIndependentRefreshIntervals();
+        TestProviderMonitorGetSnapshotDoesNotBlockDuringPoll();
+        TestProviderMonitorKeepsOtherProvidersRefreshingWhileOnePollBlocks();
+        TestProviderMonitorPartialSuccessReplacesPriorSnapshot();
+        TestProviderMonitorFailureRetainsFreshCacheThenExpiresIt();
+        TestProviderMonitorExpiresCodexCacheFromSourceEventTime();
+        TestProviderMonitorDoesNotConstructDisabledProviders();
+        TestProviderMonitorConfigurationChangeRebuildsAdaptersAndRefreshesImmediately();
+        TestProviderMonitorMergesNewPersistedStateIntoStaleOptionsConfiguration();
         std::cout << "All TokenMonitor tests passed.\n";
         return 0;
     }

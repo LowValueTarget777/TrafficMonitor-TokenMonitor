@@ -1,128 +1,145 @@
 # Provider 接入指南
 
-本文说明如何为 `TokenMonitor` 接入新的 AI 服务商。
+TokenMonitor 通过统一 adapter 接入数据来源。当前仓库只注册 DeepSeek 与 Codex；扩展时必须沿用本指南的 `IProviderAdapter::Poll()`、metadata、设置和工作线程路径，不要创建第二套调度或设置架构。
 
-## 设计约定
+## 1. Adapter 接口
 
-插件显示层不直接了解任何服务商 API。所有服务商都通过 `IProviderAdapter` 暴露统一能力：
-
-- 查询账户余额
-- 返回统一余额快照
-- 把错误转换成可读信息
-
-任务栏显示、tooltip、余额快照差值计算和配置保存都由通用层处理。
-
-## 目录约定
-
-新增服务商时，在 `TokenMonitor/providers/` 下创建独立目录：
-
-```text
-TokenMonitor/providers/example/
-├─ ExampleProvider.h
-└─ ExampleProvider.cpp
-```
-
-目录名建议使用小写 provider id，例如 `openai`、`anthropic`、`siliconflow`。
-
-## 实现接口
-
-接口定义位于 `TokenMonitor/core/ProviderTypes.h`。
+接口位于 `TokenMonitor/core/ProviderTypes.h`：
 
 ```cpp
-class IProviderAdapter : public IUsageSource
+class IProviderAdapter
 {
 public:
-    ~IProviderAdapter() override = default;
-    virtual ProviderPollResult PollBalance() = 0;
+    virtual ~IProviderAdapter() = default;
+    virtual ProviderPollResult Poll() = 0;
 };
 ```
 
-最小实现示例：
+`Poll()` 一次完成当前 provider 的读取与解析，并返回统一结果。它不接触 UI 控件，不直接持久化设置，也不发布全局快照。
 
-```cpp
-class ExampleProvider : public IProviderAdapter
-{
-public:
-    ExampleProvider(std::wstring api_key, std::wstring currency_preference);
-
-    bool SupportsExactUsage() const override { return false; }
-    ProviderPollResult PollBalance() override;
-
-private:
-    std::wstring api_key_;
-    std::wstring currency_preference_;
-};
-```
-
-`PollBalance()` 成功时返回：
+成功结果示例：
 
 ```cpp
 ProviderPollResult result;
 result.success = true;
-result.snapshot.currency = L"CNY";
-result.snapshot.total_balance = 100.0;
-result.snapshot.granted_balance = 0.0;
-result.snapshot.topped_up_balance = 100.0;
-result.snapshot.is_available = true;
-result.snapshot.fetched_at = L"2026-05-17 12:00:00";
+result.source_name = L"api";
+result.fetched_at_unix = fetched_at_unix;
+result.balance = ProviderBalanceSnapshot{
+    L"CNY", total_balance, granted_balance, topped_up_balance, true, fetched_at};
 return result;
 ```
 
-失败时返回：
+Codex 使用同一个结果类型，将实际存在的窗口标记为 `MetricAvailability::Available`。未返回的窗口保持 `MetricAvailability::NotProvided`；不要用 `0%` 代替缺失，也不要因为 5 小时窗口缺失而丢弃仍然有效的周窗口。
+
+失败结果只设置安全摘要：
 
 ```cpp
 ProviderPollResult result;
-result.success = false;
-result.error_message = L"Unable to parse provider balance response.";
+result.error_message = L"Provider response did not contain a recognized balance snapshot.";
 return result;
 ```
 
-## 注册元数据
+失败时 `success` 保持 `false`，不得附带响应正文、授权信息、账户标识、原始会话行或完整子进程 stderr。
 
-在 `TokenMonitor/core/ProviderCatalog.cpp` 中追加一条定义：
+## 2. 注册 metadata
 
-```cpp
-{L"example", L"Example", L"EX", L"Example API Key", true, true, true, true, true, false}
+在 `TokenMonitor/core/ProviderCatalog.cpp` 构造 `ProviderDefinition`，明确以下字段：
+
+| 字段 | 要求 |
+| --- | --- |
+| `id` | 小写、稳定、用于配置查找；发布后不得随显示名称变化 |
+| `display_name` | 设置页名称 |
+| `taskbar_prefix` | 通用任务栏文案前缀 |
+| `api_key_label` | 仅需要 API Key 时填写 |
+| `supports_remote_balance` | 是否返回余额快照 |
+| `supports_daily_spend` | 是否使用余额差值计算日消耗 |
+| `requires_api_key` | 是否需要 DPAPI 凭据字段 |
+| `supports_currency_preference` | 是否支持 CNY/USD 选择 |
+| `supports_refresh_interval` | 是否展示刷新字段 |
+| `supports_codex_quotas` | 是否展示 Codex 窗口项目 |
+| `supported_item_ids` | 此 provider 可发布的稳定显示项 ID |
+| `settings_fields` | 此 provider 合法的持久化字段名 |
+| `factory` | `ProviderAdapterFactory`，从设置创建 adapter |
+| `refresh_seconds_resolver` | 可选；对 provider 刷新范围做最终归一化 |
+
+DeepSeek 和 Codex 的现有定义是唯一内置参考。不要仅修改下拉框；catalog 是调度、配置和 UI metadata 的共同事实来源。
+
+## 3. 设置字段与稳定 ID
+
+设置结构位于 `TokenMonitor/core/PluginSettings.h`。当前合法字段：
+
+- DeepSeek：`api_key_encrypted`、`currency_preference`、`refresh_seconds`
+- Codex：`source_mode`、`refresh_seconds`
+
+显示项使用稳定 ID：
+
+```text
+DeepSeekBalance
+DeepSeekTodaySpend
+CodexFiveHour
+CodexWeekly
 ```
 
-字段含义依次为：
+稳定 ID 用于 TrafficMonitor 项目标识、配置迁移和 enabled-item 查找。文案、排序或前缀变化不得修改 ID。新增 ID 时同步默认设置、配置读写/迁移、catalog、展示层和测试。
 
-- `id`：配置文件和工厂使用的稳定标识
-- `display_name`：设置窗口显示名称
-- `taskbar_prefix`：任务栏显示前缀
-- `api_key_label`：API Key 输入框标签
-- `supports_remote_balance`：是否支持余额查询
-- `supports_daily_spend`：是否支持按余额快照计算日消耗
-- `requires_api_key`：是否需要 API Key
-- `supports_currency_preference`：是否显示货币偏好设置
-- `supports_refresh_interval`：是否显示刷新间隔设置
-- `supports_codex_quotas`：是否显示 Codex 专属设置
+设置页面由 `TokenMonitor/ProviderDialogLayout.h/.cpp` 声明：
 
-## 接入工厂
+- `connection_fields` 只列出真实支持的设置字段。
+- `display_items` 只列出真实支持的显示项。
+- `hint_text` 仅用于必要的 provider 专属说明。
+- 新增字段类型时同步字段枚举、label、控件绑定、资源和布局测试。
 
-在 `TokenMonitor/core/UsageMonitorService.cpp` 中包含头文件：
+## 4. Adapter 生命周期
 
-```cpp
-#include "../providers/example/ExampleProvider.h"
-```
+1. `ProviderMonitorService` 读取 provider catalog 与当前设置。
+2. 对启用且至少有一个显示项的 provider，调用 `factory(settings, error_message)` 创建 adapter。
+3. adapter 由当前配置 generation 持有，并在该 provider 的独立工作线程中轮询。
+4. 工作线程调用 `Poll()`；完成后服务验证 generation，再原子更新 runtime snapshot。
+5. 配置变化会创建新 generation。旧任务即使稍后返回，也不得覆盖新配置。
+6. 服务停止或 provider 被关闭时，adapter 生命周期随 active provider 结束。
 
-然后在 `CreateDefaultProvider()` 中添加分支：
+工厂只能从 `ProviderSettingsEntry` 提取构造所需值。构造失败应返回 `nullptr` 并设置脱敏 `error_message`，不得在工厂中启动长期 I/O。
 
-```cpp
-if (_wcsicmp(provider_definition->id.c_str(), L"example") == 0)
-{
-    return std::make_unique<ExampleProvider>(api_key_plaintext, settings.currency_preference);
-}
-```
+## 5. 线程与 I/O
 
-## 加入工程文件
+- 所有 HTTP、子进程、磁盘扫描和阻塞等待只能在 provider 工作线程执行。
+- `DataRequired()`、设置窗口消息处理和展示函数只能读取内存状态或保存用户输入。
+- `Poll()` 应有有限超时，并能在来源退出、格式错误或无数据时返回。
+- 不同 provider 的阻塞不得互相抑制；DeepSeek 请求挂起时 Codex 仍应按自己的刷新间隔执行。
+- 不要从 adapter 直接调用 TrafficMonitor UI，也不要从 UI 线程同步等待轮询完成。
 
-Visual Studio 工程不会自动发现新文件，需要手动加入：
+## 6. DPAPI 与凭据
+
+需要 API Key 的 provider 必须复用 `SecurityUtils`：
+
+1. 设置窗口接收明文，只在保存边界调用 DPAPI 加密。
+2. 配置文件只保存 `api_key_encrypted`。
+3. adapter 工厂只把 DPAPI 密文交给 adapter，不在 UI 或工厂线程解密。
+4. `Poll()` 在 provider 工作线程中临时解密，构造请求后立即清理明文与授权头。
+5. 解密失败时保留原密文，避免用户仅打开设置窗口就破坏配置。
+6. 明文不得进入日志、tooltip、异常文本、测试夹具或诊断输出。
+
+Codex 不通过 TokenMonitor 保存登录凭据。Auto 使用本机官方 app-server，Local 读取已知会话目录；不得读取 `auth.json`、浏览器 Cookie或调用内部 ChatGPT 端点。
+
+## 7. 快照与错误语义
+
+- `success=true` 表示本次已取得可发布快照；`fetched_at_unix` 应代表来源时间，而不是无条件使用轮询完成时间。
+- `balance` 仅在余额可用时设置；Codex 窗口分别表达可用性。
+- `source_name` 使用短且不含用户数据的稳定标签，例如 `api`、`rpc`、`local-session`。
+- 短期刷新失败可保留仍然新鲜的上次成功值，并标记“缓存（刷新失败）”。
+- 超过过期阈值后必须清空展示值为 `--`；旧值不得无限保留。
+- 新的部分成功快照必须清除本次未返回的旧窗口，防止展示过时额度。
+- `error_message` 是面向 tooltip/诊断的摘要，必须单行、有限长度、可操作且已脱敏。
+
+## 8. 工程文件
+
+Visual Studio 不会自动发现新文件。新增 `.h`/`.cpp` 时同步更新：
 
 - `TokenMonitor/TokenMonitor.vcxproj`
-- `TokenMonitorTests/TokenMonitorTests.vcxproj`
+- `TokenMonitor/TokenMonitor.vcxproj.filters`
+- `TokenMonitorTests/TokenMonitorTests.vcxproj`（测试直接编译或链接该实现时）
 
-provider 的 `.cpp` 文件如果不使用预编译头，需要加：
+不使用预编译头的 provider `.cpp` 应显式设置：
 
 ```xml
 <ClCompile Include="providers\example\ExampleProvider.cpp">
@@ -130,23 +147,24 @@ provider 的 `.cpp` 文件如果不使用预编译头，需要加：
 </ClCompile>
 ```
 
-## 测试要求
+## 9. 必需测试
 
-至少补充以下测试：
+每个新增或修改的 adapter 至少覆盖：
 
-- 正常响应解析
-- 缺字段响应
-- 非法数字或非法币种
-- HTTP 失败时的错误信息
-- 多币种余额选择逻辑
+- 注册 metadata、合法设置字段与稳定显示项 ID
+- 工厂成功、缺少/无法解密凭据及配置归一化
+- 正常完整快照与来源时间
+- 可选字段或单个额度窗口缺失的部分成功
+- 非法 JSON、缺少关键字段、非法数字与未知币种
+- HTTP、子进程、文件来源失败和超时的脱敏错误
+- 刷新间隔、失败缓存、过期清空和配置 generation 隔离
+- provider 独立工作线程，不因另一个 provider 阻塞而停轮询
+- 设置布局 metadata、字段 label、显示项 label 与切页保留草稿
+- DPAPI round-trip，以及解密失败时保留原密文
+- 项目文件包含新增源文件
 
-测试入口位于 `TokenMonitorTests/TokenMonitorTests.cpp`。
+测试入口为 `TokenMonitorTests/TokenMonitorTests.cpp` 及同工程中的专项测试文件。提交前运行：
 
-## 实现建议
-
-- 不要在 `DataRequired()` 中执行网络请求
-- 网络请求统一放在后台轮询线程中
-- provider 内部只处理对应服务商的协议和 JSON
-- UI 文案、显示项启用状态和 provider 下拉框由通用层处理
-- 不要把 API Key 写入日志或错误信息
-- 优先使用官方 API，不建议依赖网页抓取
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
+```

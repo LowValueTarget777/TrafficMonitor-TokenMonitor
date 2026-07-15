@@ -67,6 +67,20 @@ public:
 private:
     HINTERNET handle_ = nullptr;
 };
+
+class SensitiveWideBuffer
+{
+public:
+    ~SensitiveWideBuffer()
+    {
+        if (!value.empty())
+        {
+            SecureZeroMemory(value.data(), value.size() * sizeof(wchar_t));
+        }
+    }
+
+    std::wstring value;
+};
 }
 
 HttpResponse HttpGet(
@@ -112,7 +126,8 @@ HttpResponse HttpGet(
         return response;
     }
 
-    std::wstring header_block;
+    SensitiveWideBuffer sensitive_header_block;
+    std::wstring& header_block = sensitive_header_block.value;
     for (const std::wstring& header : headers)
     {
         header_block += header;

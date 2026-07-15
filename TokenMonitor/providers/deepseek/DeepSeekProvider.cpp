@@ -1,13 +1,18 @@
 #include "DeepSeekProvider.h"
 
 #include "../../core/JsonUtils.h"
+#include "../../core/PluginSettings.h"
+#include "../../util/SecurityUtils.h"
 #include "../../util/StringUtils.h"
 #include "../../util/TimeUtils.h"
 #include "../../util/WinHttpClient.h"
 
+#include <chrono>
 #include <cwchar>
 #include <sstream>
 #include <vector>
+
+#include <Windows.h>
 
 namespace
 {
@@ -15,6 +20,32 @@ std::wstring NormalizeCurrency(const std::wstring& currency)
 {
     return ToUpperCopy(currency);
 }
+
+void SecureErase(std::wstring* value) noexcept
+{
+    if (value == nullptr || value->empty())
+    {
+        return;
+    }
+
+    SecureZeroMemory(value->data(), value->size() * sizeof(wchar_t));
+    value->clear();
+}
+
+struct DeepSeekPollSecrets
+{
+    std::wstring api_key;
+    std::vector<std::wstring> headers;
+
+    ~DeepSeekPollSecrets()
+    {
+        SecureErase(&api_key);
+        for (std::wstring& header : headers)
+        {
+            SecureErase(&header);
+        }
+    }
+};
 }
 
 ProviderPollResult ParseDeepSeekBalanceResponse(const std::string& response_body, const std::wstring& currency_preference)
@@ -57,43 +88,49 @@ ProviderPollResult ParseDeepSeekBalanceResponse(const std::string& response_body
     }
 
     result.success = true;
-    result.snapshot.currency = Utf8ToWide(*currency);
-    result.snapshot.total_balance = *total_balance;
-    result.snapshot.granted_balance = *granted_balance;
-    result.snapshot.topped_up_balance = *topped_up_balance;
-    result.snapshot.is_available = *is_available;
-    result.snapshot.fetched_at = CurrentLocalTimestamp();
+    result.source_name = L"deepseek-api";
+    result.fetched_at_unix = std::chrono::duration_cast<std::chrono::seconds>(Now().time_since_epoch()).count();
+    result.balance = ProviderBalanceSnapshot{};
+    result.balance->currency = Utf8ToWide(*currency);
+    result.balance->total_balance = *total_balance;
+    result.balance->granted_balance = *granted_balance;
+    result.balance->topped_up_balance = *topped_up_balance;
+    result.balance->is_available = *is_available;
+    result.balance->fetched_at = CurrentLocalTimestamp();
     return result;
 }
 
-DeepSeekProvider::DeepSeekProvider(std::wstring api_key_plaintext, std::wstring currency_preference)
-    : api_key_plaintext_(std::move(api_key_plaintext))
+DeepSeekProvider::DeepSeekProvider(std::wstring api_key_encrypted, std::wstring currency_preference)
+    : api_key_encrypted_(std::move(api_key_encrypted))
     , currency_preference_(std::move(currency_preference))
 {
 }
 
-bool DeepSeekProvider::SupportsExactUsage() const
+ProviderPollResult DeepSeekProvider::Poll()
 {
-    return false;
-}
+    DeepSeekPollSecrets secrets;
+    std::wstring decrypt_error;
+    if (!DecryptStringForCurrentUser(api_key_encrypted_, &secrets.api_key, &decrypt_error))
+    {
+        ProviderPollResult result;
+        result.error_message = decrypt_error.empty() ? L"Failed to decrypt the DeepSeek API key." : decrypt_error;
+        return result;
+    }
 
-ProviderPollResult DeepSeekProvider::PollBalance()
-{
-    if (api_key_plaintext_.empty())
+    if (secrets.api_key.empty())
     {
         ProviderPollResult result;
         result.error_message = L"The DeepSeek API key is empty.";
         return result;
     }
 
-    std::vector<std::wstring> headers;
-    headers.emplace_back(L"Accept: application/json");
-    headers.emplace_back(L"Authorization: Bearer " + api_key_plaintext_);
+    secrets.headers.emplace_back(L"Accept: application/json");
+    secrets.headers.emplace_back(L"Authorization: Bearer " + secrets.api_key);
 
     const HttpResponse response = HttpGet(
         L"api.deepseek.com",
         L"/user/balance",
-        headers,
+        secrets.headers,
         10000);
 
     if (!response.success)
@@ -113,4 +150,22 @@ ProviderPollResult DeepSeekProvider::PollBalance()
     }
 
     return ParseDeepSeekBalanceResponse(response.body, currency_preference_);
+}
+
+std::unique_ptr<IProviderAdapter> CreateDeepSeekProviderAdapter(const ProviderSettingsEntry& settings, std::wstring* error_message)
+{
+    if (settings.api_key_encrypted.empty())
+    {
+        if (error_message != nullptr)
+        {
+            *error_message = L"Please configure a DeepSeek API key first.";
+        }
+        return nullptr;
+    }
+
+    if (error_message != nullptr)
+    {
+        error_message->clear();
+    }
+    return std::make_unique<DeepSeekProvider>(settings.api_key_encrypted, settings.currency_preference);
 }

@@ -1,6 +1,14 @@
-﻿#pragma once
+#pragma once
 
+#include <map>
+#include <optional>
 #include <string>
+
+enum class MetricAvailability
+{
+    NotProvided,
+    Available,
+};
 
 struct ProviderBalanceSnapshot
 {
@@ -12,6 +20,15 @@ struct ProviderBalanceSnapshot
     std::wstring fetched_at;
 };
 
+struct QuotaWindowSnapshot
+{
+    MetricAvailability availability = MetricAvailability::NotProvided;
+    int used_percent = -1;
+    int remaining_percent = -1;
+    int duration_minutes = 0;
+    long long reset_at_unix = 0;
+};
+
 struct DailySpendState
 {
     std::wstring day_key;
@@ -21,54 +38,62 @@ struct DailySpendState
     std::wstring last_balance_increase_at;
 };
 
-struct MonthlySpendState
+struct PersistedProviderState
 {
-    std::wstring month_key;
+    std::wstring last_day_key;
     double opening_balance = 0.0;
-    double current_balance = 0.0;
-    double month_spend = 0.0;
+    double last_balance_snapshot = 0.0;
     std::wstring last_balance_increase_at;
 };
 
 struct PersistedPluginState
 {
-    std::wstring last_day_key;
-    double opening_balance = 0.0;
-    std::wstring last_month_key;
-    double month_opening_balance = 0.0;
-    double last_balance_snapshot = 0.0;
+    std::map<std::wstring, PersistedProviderState> provider_states;
 };
 
 struct ProviderPollResult
 {
     bool success = false;
-    ProviderBalanceSnapshot snapshot;
+    std::optional<ProviderBalanceSnapshot> balance;
+    QuotaWindowSnapshot five_hour;
+    QuotaWindowSnapshot weekly;
+    std::wstring source_name;
+    long long fetched_at_unix = 0;
     std::wstring error_message;
 };
 
-class IUsageSource
+class IProviderAdapter
 {
 public:
-    virtual ~IUsageSource() = default;
-    virtual bool SupportsExactUsage() const = 0;
+    virtual ~IProviderAdapter() = default;
+    virtual ProviderPollResult Poll() = 0;
 };
 
-class IProviderAdapter : public IUsageSource
+struct ProviderRuntimeSnapshot
 {
-public:
-    ~IProviderAdapter() override = default;
-    virtual ProviderPollResult PollBalance() = 0;
-};
-
-struct RuntimeSnapshot
-{
+    ProviderPollResult latest_result;
     bool has_success = false;
     bool last_request_failed = false;
     bool is_stale = true;
     bool balance_increase_detected = false;
-    ProviderBalanceSnapshot balance;
-    DailySpendState daily_spend;
-    MonthlySpendState monthly_spend;
+    long long last_success_at_unix = 0;
     std::wstring last_error;
-    std::wstring last_success_at;
+    DailySpendState daily_spend;
 };
+
+struct RuntimeSnapshot
+{
+    std::map<std::wstring, ProviderRuntimeSnapshot> providers;
+};
+
+inline const ProviderRuntimeSnapshot* FindProviderRuntimeSnapshot(const RuntimeSnapshot& snapshot, const std::wstring& provider_id)
+{
+    const auto found = snapshot.providers.find(provider_id);
+    return found == snapshot.providers.end() ? nullptr : &found->second;
+}
+
+inline ProviderRuntimeSnapshot* FindProviderRuntimeSnapshot(RuntimeSnapshot& snapshot, const std::wstring& provider_id)
+{
+    const auto found = snapshot.providers.find(provider_id);
+    return found == snapshot.providers.end() ? nullptr : &found->second;
+}

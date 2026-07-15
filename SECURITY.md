@@ -1,22 +1,30 @@
-# Security Policy
+# 安全策略
 
-## Supported Versions
+## 支持范围
 
-当前维护版本为 `main` 分支上的最新代码和最新发布版本。
+安全修复面向 `main` 分支上的最新代码和最新公开版本。旧版本可能不再单独修复。
 
-## Secret Handling
+## 凭据与本机数据
 
-- 不要提交 API Key、配置文件快照、日志数据库或本机账户令牌
-- 项目使用 Windows `DPAPI` 对本地保存的 API Key 进行加密
-- 调试网络请求时，请先对日志和截图做脱敏处理
-- 开启 Codex 官方接口模式前，请确认你了解本机登录态和访问频率设置
+- DeepSeek API Key 使用 Windows DPAPI 按当前用户加密后保存在 TrafficMonitor 插件配置目录。
+- Codex Auto 会启动本机已安装的官方 `codex app-server`，通过其标准输入/输出读取额度摘要。
+- Codex Local 只读取 `CODEX_HOME`（未设置时为当前用户的 `.codex` 目录）下已知的 `sessions` 与 `archived_sessions` 会话目录。
+- 插件和诊断脚本都不读取 `auth.json`，不读取浏览器 Cookie，也不调用任何内部 ChatGPT 端点。
+- Codex 会话文件可能包含敏感内容。实现只提取额度字段，但文件本身不得附到 issue、PR 或发布包。
 
-## Vulnerability Reporting
+## 日志与诊断
 
-如果发现安全问题，请不要直接公开披露细节。
+`scripts/diagnose-codex.ps1` 只报告可执行文件可用性、版本、app-server 初始化状态、选中来源、窗口摘要、新鲜度与有限错误分类。它不得输出账户标识、凭据文件内容、Token、原始 JSONL 行、原始 RPC 响应正文或完整 stderr。
 
-建议按以下顺序处理：
+开发和排障时还应遵守：
 
-1. 通过 GitHub 的私密漏洞报告功能提交
-2. 如果仓库尚未启用该功能，先联系仓库维护者
-3. 在修复发布后，再公开讨论技术细节
+- 不记录请求授权头、API Key、Cookie、会话原文或响应正文。
+- 不把 TokenMonitor 配置、Codex 目录、用户目录绝对路径或未脱敏截图提交到仓库。
+- 错误消息只保留定位类别与修复建议，并限制长度。
+- 发布包只能包含 `TokenMonitor.dll`、`README.md`、`LICENSE` 和 `CHANGELOG.md`。
+
+## 漏洞报告
+
+请勿在公开 issue 中披露可利用细节或敏感样本。优先使用 GitHub Private Vulnerability Reporting；如果仓库尚未启用该功能，请通过维护者公开资料中的私下联系方式报告。
+
+报告中请包含受影响版本、可复现的最小步骤、影响范围和已脱敏的诊断摘要。不要附带真实 API Key、账户标识、配置文件、会话文件或原始网络内容。维护者确认并发布修复后，再协调公开披露。

@@ -1,19 +1,15 @@
 ﻿#pragma once
 
 #include "PluginInterface.h"
+#include "PluginPresentation.h"
 #include "TextDisplayItem.h"
-#include "core/UsageMonitorService.h"
-#include "util/CodexQuotaReader.h"
-
-#include <chrono>
-#include <mutex>
-#include <thread>
+#include "core/ProviderMonitorService.h"
 
 class CTokenMonitorPlugin : public ITMPlugin
 {
 private:
     CTokenMonitorPlugin();
-    ~CTokenMonitorPlugin();
+    ~CTokenMonitorPlugin() = delete;
 
 public:
     static CTokenMonitorPlugin& Instance();
@@ -28,31 +24,17 @@ public:
 
 private:
     void LoadConfigurationFromDisk();
-    void RefreshCodexQuotaIfNeeded(const PluginSettings& settings);
-    void UpdateDisplayFromSnapshot(const RuntimeSnapshot& snapshot, const PluginSettings& settings);
-    std::wstring BuildTooltip(const RuntimeSnapshot& snapshot, const PluginSettings& settings) const;
-    std::wstring BuildCodexFiveHourText(const PluginSettings& settings) const;
-    std::wstring BuildCodexWeeklyText(const PluginSettings& settings) const;
-    bool HasFreshCodexQuotaSnapshot() const;
-    bool IsCodexQuotaSnapshotStale() const;
+    void ApplyPresentation(const PluginPresentation& presentation);
 
 private:
-    static CTokenMonitorPlugin m_instance;
-
     CTextDisplayItem m_balance_item;
     CTextDisplayItem m_today_spend_item;
     CTextDisplayItem m_codex_five_hour_item;
     CTextDisplayItem m_codex_weekly_item;
-    UsageMonitorService m_service;
-    CodexQuotaSnapshot m_codex_quota_snapshot;
-    bool m_codex_quota_last_request_failed = false;
-    std::wstring m_codex_quota_error;
-    std::chrono::steady_clock::time_point m_last_codex_quota_refresh{};
-    bool m_codex_quota_refresh_in_progress = false;
-    mutable std::mutex m_codex_quota_mutex;
-    std::thread m_codex_quota_thread;
+    ProviderMonitorService m_service;
     std::wstring m_tooltip_info;
     std::wstring m_config_path;
+    std::wstring m_config_load_error;
     ITrafficMonitor* m_app = nullptr;
 };
 

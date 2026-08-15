@@ -26,6 +26,9 @@ CTokenMonitorPlugin::CTokenMonitorPlugin()
     , m_today_spend_item(kTodaySpendItemName, kTodaySpendTrafficMonitorItemId, kTodaySpendItemLabel, L":12.34")
     , m_codex_five_hour_item(kCodexFiveHourItemName, kCodexFiveHourTrafficMonitorItemId, kCodexFiveHourItemLabel, L":75%")
     , m_codex_weekly_item(kCodexWeeklyItemName, kCodexWeeklyTrafficMonitorItemId, kCodexWeeklyItemLabel, L":75%")
+    , m_opencode_five_hour_item(kOpenCodeFiveHourItemName, kOpenCodeFiveHourTrafficMonitorItemId, kOpenCodeFiveHourItemLabel, L":95%")
+    , m_opencode_weekly_item(kOpenCodeWeeklyItemName, kOpenCodeWeeklyTrafficMonitorItemId, kOpenCodeWeeklyItemLabel, L":95%")
+    , m_opencode_monthly_item(kOpenCodeMonthlyItemName, kOpenCodeMonthlyTrafficMonitorItemId, kOpenCodeMonthlyItemLabel, L":95%")
 {
 }
 
@@ -49,6 +52,12 @@ IPluginItem* CTokenMonitorPlugin::GetItem(int index)
         return &m_codex_five_hour_item;
     case 3:
         return &m_codex_weekly_item;
+    case 4:
+        return &m_opencode_five_hour_item;
+    case 5:
+        return &m_opencode_weekly_item;
+    case 6:
+        return &m_opencode_monthly_item;
     default:
         return nullptr;
     }
@@ -76,6 +85,12 @@ void CTokenMonitorPlugin::ApplyPresentation(const PluginPresentation& presentati
     m_today_spend_item.SetValueText(presentation.today_spend.value);
     m_codex_five_hour_item.SetValueText(presentation.codex_five_hour.value);
     m_codex_weekly_item.SetValueText(presentation.codex_weekly.value);
+    m_opencode_five_hour_item.SetEnabled(presentation.opencode_five_hour.enabled);
+    m_opencode_weekly_item.SetEnabled(presentation.opencode_weekly.enabled);
+    m_opencode_monthly_item.SetEnabled(presentation.opencode_monthly.enabled);
+    m_opencode_five_hour_item.SetValueText(presentation.opencode_five_hour.value);
+    m_opencode_weekly_item.SetValueText(presentation.opencode_weekly.value);
+    m_opencode_monthly_item.SetValueText(presentation.opencode_monthly.value);
     m_tooltip_info = presentation.tooltip;
 }
 
@@ -94,7 +109,7 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
         draft.source_mode = entry.source_mode;
         draft.enabled_item_ids = entry.enabled_item_ids;
 
-        if (definition.id == kDeepSeekProviderId)
+        if (definition.requires_api_key)
         {
             draft.original_api_key_encrypted = entry.api_key_encrypted;
             std::wstring decrypt_error;
@@ -114,7 +129,8 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
     configuration.settings.selected_provider = dialog_data.selected_provider;
     for (const OptionsDialogProviderDraft& draft : dialog_data.provider_drafts)
     {
-        if (FindProviderDefinition(draft.provider_id) == nullptr)
+        const ProviderDefinition* draft_definition = FindProviderDefinition(draft.provider_id);
+        if (draft_definition == nullptr)
         {
             continue;
         }
@@ -125,7 +141,7 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
         entry.source_mode = draft.source_mode;
         entry.enabled_item_ids = draft.enabled_item_ids;
 
-        if (draft.provider_id == kDeepSeekProviderId)
+        if (draft_definition->requires_api_key)
         {
             if (ShouldPreserveEncryptedApiKey(draft))
             {
@@ -138,7 +154,7 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
             if (!EncryptStringForCurrentUser(draft.api_key_plaintext, &encrypted_api_key, &encryption_error))
             {
                 MessageBoxW(reinterpret_cast<HWND>(hParent),
-                    (L"\u4FDD\u5B58 DeepSeek API Key \u5931\u8D25\uFF1A\r\n" + encryption_error).c_str(),
+                    (L"\u4FDD\u5B58 " + draft_definition->display_name + L" API Key \u5931\u8D25\uFF1A\r\n" + encryption_error).c_str(),
                     L"TokenMonitor", MB_ICONERROR | MB_OK);
                 return ITMPlugin::OR_OPTION_UNCHANGED;
             }
@@ -163,7 +179,7 @@ const wchar_t* CTokenMonitorPlugin::GetInfo(PluginInfoIndex index)
     case TMI_COPYRIGHT:
         return L"Copyright (C) 2026";
     case TMI_VERSION:
-        return L"1.1.0";
+        return L"1.2.0";
     case TMI_URL:
         return L"";
     default:

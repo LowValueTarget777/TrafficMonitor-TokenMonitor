@@ -8,17 +8,22 @@
 
 inline constexpr const wchar_t* kDeepSeekProviderId = L"deepseek";
 inline constexpr const wchar_t* kCodexProviderId = L"codex";
+inline constexpr const wchar_t* kOpenCodeProviderId = L"opencode";
 
 inline constexpr const wchar_t* kDeepSeekBalanceItemId = L"DeepSeekBalance";
 inline constexpr const wchar_t* kDeepSeekTodaySpendItemId = L"DeepSeekTodaySpend";
 inline constexpr const wchar_t* kCodexFiveHourItemId = L"CodexFiveHour";
 inline constexpr const wchar_t* kCodexWeeklyItemId = L"CodexWeekly";
+inline constexpr const wchar_t* kOpenCodeFiveHourItemId = L"OpenCodeFiveHour";
+inline constexpr const wchar_t* kOpenCodeWeeklyItemId = L"OpenCodeWeekly";
+inline constexpr const wchar_t* kOpenCodeMonthlyItemId = L"OpenCodeMonthly";
 
 inline constexpr const wchar_t* kCodexSourceModeAuto = L"auto";
 inline constexpr const wchar_t* kCodexSourceModeLocal = L"local";
 inline constexpr const wchar_t* kCodexSourceModeOff = L"off";
 inline constexpr int kDefaultDeepSeekRefreshSeconds = 30;
 inline constexpr int kDefaultCodexRefreshSeconds = 120;
+inline constexpr int kDefaultOpenCodeRefreshSeconds = 300;
 
 inline bool ContainsItemId(const std::vector<std::wstring>& item_ids, const std::wstring& item_id)
 {
@@ -71,6 +76,11 @@ inline ProviderSettingsEntry BuildDefaultProviderSettings(const std::wstring& pr
     {
         entry.refresh_seconds = kDefaultCodexRefreshSeconds;
         entry.enabled_item_ids.clear();
+    }
+    else if (provider_id == kOpenCodeProviderId)
+    {
+        entry.refresh_seconds = kDefaultOpenCodeRefreshSeconds;
+        entry.enabled_item_ids = {kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId};
     }
     return entry;
 }
@@ -190,6 +200,11 @@ struct OptionsDialogData
         {
             draft.refresh_seconds = kDefaultCodexRefreshSeconds;
             draft.enabled_item_ids.clear();
+        }
+        else if (provider_id == kOpenCodeProviderId)
+        {
+            draft.refresh_seconds = kDefaultOpenCodeRefreshSeconds;
+            draft.enabled_item_ids = {kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId};
         }
         provider_drafts.push_back(std::move(draft));
         return provider_drafts.back();

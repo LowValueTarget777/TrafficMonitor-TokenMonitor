@@ -61,11 +61,14 @@ constexpr std::array<ConnectionBinding, 5> kConnectionBindings = {{
     {ProviderConnectionField::CodexRefreshSeconds, IDC_STATIC_CODEX_REFRESH_SECONDS, IDC_EDIT_CODEX_REFRESH_SECONDS, 14},
 }};
 
-constexpr std::array<DisplayBinding, 4> kDisplayBindings = {{
+constexpr std::array<DisplayBinding, 7> kDisplayBindings = {{
     {ProviderDisplayItem::Balance, IDC_CHECK_BALANCE},
     {ProviderDisplayItem::TodaySpend, IDC_CHECK_TODAY_SPEND},
     {ProviderDisplayItem::CodexFiveHour, IDC_CHECK_CODEX_FIVE_HOUR},
     {ProviderDisplayItem::CodexWeekly, IDC_CHECK_CODEX_WEEKLY},
+    {ProviderDisplayItem::OpenCodeFiveHour, IDC_CHECK_OPENCODE_FIVE_HOUR},
+    {ProviderDisplayItem::OpenCodeWeekly, IDC_CHECK_OPENCODE_WEEKLY},
+    {ProviderDisplayItem::OpenCodeMonthly, IDC_CHECK_OPENCODE_MONTHLY},
 }};
 
 std::wstring GetControlText(HWND dialog, int control_id)
@@ -130,6 +133,9 @@ void SetDraftControls(HWND dialog, const OptionsDialogProviderDraft& draft)
     CheckDlgButton(dialog, IDC_CHECK_TODAY_SPEND, draft.IsItemEnabled(kDeepSeekTodaySpendItemId) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dialog, IDC_CHECK_CODEX_FIVE_HOUR, draft.IsItemEnabled(kCodexFiveHourItemId) ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(dialog, IDC_CHECK_CODEX_WEEKLY, draft.IsItemEnabled(kCodexWeeklyItemId) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_CHECK_OPENCODE_FIVE_HOUR, draft.IsItemEnabled(kOpenCodeFiveHourItemId) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_CHECK_OPENCODE_WEEKLY, draft.IsItemEnabled(kOpenCodeWeeklyItemId) ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_CHECK_OPENCODE_MONTHLY, draft.IsItemEnabled(kOpenCodeMonthlyItemId) ? BST_CHECKED : BST_UNCHECKED);
 }
 
 void SaveControlsToDraft(HWND dialog, OptionsDialogData* data, const std::wstring& provider_id)
@@ -149,6 +155,10 @@ void SaveControlsToDraft(HWND dialog, OptionsDialogData* data, const std::wstrin
     {
         draft.refresh_seconds = refresh_seconds < 60 ? kDefaultCodexRefreshSeconds : std::clamp(refresh_seconds, 60, 3600);
     }
+    else if (provider_id == kOpenCodeProviderId)
+    {
+        draft.refresh_seconds = refresh_seconds < 60 ? kDefaultOpenCodeRefreshSeconds : std::clamp(refresh_seconds, 60, 3600);
+    }
     else
     {
         draft.refresh_seconds = refresh_seconds < 5 ? kDefaultDeepSeekRefreshSeconds : std::clamp(refresh_seconds, 5, 3600);
@@ -158,6 +168,9 @@ void SaveControlsToDraft(HWND dialog, OptionsDialogData* data, const std::wstrin
     draft.SetItemEnabled(kDeepSeekTodaySpendItemId, IsDlgButtonChecked(dialog, IDC_CHECK_TODAY_SPEND) == BST_CHECKED);
     draft.SetItemEnabled(kCodexFiveHourItemId, IsDlgButtonChecked(dialog, IDC_CHECK_CODEX_FIVE_HOUR) == BST_CHECKED);
     draft.SetItemEnabled(kCodexWeeklyItemId, IsDlgButtonChecked(dialog, IDC_CHECK_CODEX_WEEKLY) == BST_CHECKED);
+    draft.SetItemEnabled(kOpenCodeFiveHourItemId, IsDlgButtonChecked(dialog, IDC_CHECK_OPENCODE_FIVE_HOUR) == BST_CHECKED);
+    draft.SetItemEnabled(kOpenCodeWeeklyItemId, IsDlgButtonChecked(dialog, IDC_CHECK_OPENCODE_WEEKLY) == BST_CHECKED);
+    draft.SetItemEnabled(kOpenCodeMonthlyItemId, IsDlgButtonChecked(dialog, IDC_CHECK_OPENCODE_MONTHLY) == BST_CHECKED);
 }
 
 const ProviderDefinition* SelectedProvider(HWND dialog)

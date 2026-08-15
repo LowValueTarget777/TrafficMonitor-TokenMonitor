@@ -49,3 +49,6 @@ TestResults/
 # OS files
 .DS_Store
 Thumbs.db
+
+# DSH tooling artifacts
+.dsh-vision-toolkit/

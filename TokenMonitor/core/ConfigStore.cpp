@@ -21,7 +21,7 @@ std::mutex g_configuration_save_mutex;
 
 bool IsSupportedProviderId(const std::wstring& provider_id)
 {
-    return provider_id == kDeepSeekProviderId || provider_id == kCodexProviderId;
+    return provider_id == kDeepSeekProviderId || provider_id == kCodexProviderId || provider_id == kOpenCodeProviderId;
 }
 
 bool IsSupportedItemId(const std::wstring& provider_id, const std::wstring& item_id)
@@ -33,6 +33,10 @@ bool IsSupportedItemId(const std::wstring& provider_id, const std::wstring& item
     if (provider_id == kCodexProviderId)
     {
         return item_id == kCodexFiveHourItemId || item_id == kCodexWeeklyItemId;
+    }
+    if (provider_id == kOpenCodeProviderId)
+    {
+        return item_id == kOpenCodeFiveHourItemId || item_id == kOpenCodeWeeklyItemId || item_id == kOpenCodeMonthlyItemId;
     }
     return false;
 }
@@ -52,11 +56,11 @@ std::wstring CanonicalItemId(const std::wstring& item_id)
 
 int NormalizeRefreshSeconds(const std::wstring& provider_id, int refresh_seconds)
 {
-    if (provider_id == kCodexProviderId)
+    if (provider_id == kCodexProviderId || provider_id == kOpenCodeProviderId)
     {
         if (refresh_seconds < 60)
         {
-            return kDefaultCodexRefreshSeconds;
+            return provider_id == kOpenCodeProviderId ? kDefaultOpenCodeRefreshSeconds : kDefaultCodexRefreshSeconds;
         }
         return std::clamp(refresh_seconds, 60, 3600);
     }
@@ -92,14 +96,14 @@ void NormalizeEntry(ProviderSettingsEntry* entry)
             entry->currency_preference = L"CNY";
         }
     }
-    else
+    else if (entry->id == kCodexProviderId)
     {
         entry->source_mode = NormalizeSourceMode(entry->source_mode);
         entry->api_key_encrypted.clear();
     }
 
     std::vector<std::wstring> filtered;
-    for (const wchar_t* stable_id : {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId, kCodexFiveHourItemId, kCodexWeeklyItemId})
+    for (const wchar_t* stable_id : {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId, kCodexFiveHourItemId, kCodexWeeklyItemId, kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId})
     {
         if (IsSupportedItemId(entry->id, stable_id) && entry->IsItemEnabled(stable_id))
         {
@@ -117,6 +121,7 @@ void EnsureStableProviders(PluginSettings* settings)
     }
     settings->EnsureProviderSettingsEntry(kDeepSeekProviderId);
     settings->EnsureProviderSettingsEntry(kCodexProviderId);
+    settings->EnsureProviderSettingsEntry(kOpenCodeProviderId);
 }
 
 LoadedConfiguration BuildDefaultConfiguration()
@@ -183,15 +188,18 @@ void LoadEntry(const std::string& json, bool schema_v2, ProviderSettingsEntry* e
             entry->id == kCodexProviderId ? entry : nullptr);
     }
 
-    if (entry->id == kDeepSeekProviderId)
+    if (entry->id == kDeepSeekProviderId || entry->id == kOpenCodeProviderId)
     {
         if (const auto api_key = JsonUtils::ExtractString(json, "api_key_encrypted"); api_key.has_value())
         {
             entry->api_key_encrypted = Utf8ToWide(*api_key);
         }
-        if (const auto currency = JsonUtils::ExtractString(json, "currency_preference"); currency.has_value())
+        if (entry->id == kDeepSeekProviderId)
         {
-            entry->currency_preference = Utf8ToWide(*currency);
+            if (const auto currency = JsonUtils::ExtractString(json, "currency_preference"); currency.has_value())
+            {
+                entry->currency_preference = Utf8ToWide(*currency);
+            }
         }
     }
     else if (entry->id == kCodexProviderId)
@@ -402,6 +410,11 @@ bool ValidateSchemaV2(const std::string& json)
         {
             return false;
         }
+        if (provider_id == kOpenCodeProviderId &&
+            !HasOptionalType(provider, "api_key_encrypted", JsonUtils::ValueType::String))
+        {
+            return false;
+        }
     }
     if (!found_supported_provider)
     {
@@ -439,7 +452,7 @@ void WriteEnabledItemIds(std::ostringstream& json, const ProviderSettingsEntry& 
 {
     json << "\"enabled_item_ids\":[";
     bool first = true;
-    for (const wchar_t* item_id : {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId, kCodexFiveHourItemId, kCodexWeeklyItemId})
+    for (const wchar_t* item_id : {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId, kCodexFiveHourItemId, kCodexWeeklyItemId, kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId})
     {
         if (!IsSupportedItemId(entry.id, item_id) || !entry.IsItemEnabled(item_id))
         {
@@ -595,8 +608,10 @@ bool SaveConfiguration(const std::wstring& file_path, const LoadedConfiguration&
     EnsureStableProviders(&settings);
     ProviderSettingsEntry deepseek = *settings.FindProviderSettingsEntry(kDeepSeekProviderId);
     ProviderSettingsEntry codex = *settings.FindProviderSettingsEntry(kCodexProviderId);
+    ProviderSettingsEntry opencode = *settings.FindProviderSettingsEntry(kOpenCodeProviderId);
     NormalizeEntry(&deepseek);
     NormalizeEntry(&codex);
+    NormalizeEntry(&opencode);
 
     PersistedProviderState deepseek_state;
     if (const auto state = configuration.persisted_state.provider_states.find(kDeepSeekProviderId);
@@ -617,7 +632,10 @@ bool SaveConfiguration(const std::wstring& file_path, const LoadedConfiguration&
     json << ",\"currency_preference\":\"" << EscapeJsonString(WideToUtf8(deepseek.currency_preference)) << "\"},\n";
     json << "    {\"id\":\"codex\",\"refresh_seconds\":" << codex.refresh_seconds << ',';
     WriteEnabledItemIds(json, codex);
-    json << ",\"source_mode\":\"" << EscapeJsonString(WideToUtf8(codex.source_mode)) << "\"}\n";
+    json << ",\"source_mode\":\"" << EscapeJsonString(WideToUtf8(codex.source_mode)) << "\"},\n";
+    json << "    {\"id\":\"opencode\",\"refresh_seconds\":" << opencode.refresh_seconds << ',';
+    WriteEnabledItemIds(json, opencode);
+    json << ",\"api_key_encrypted\":\"" << EscapeJsonString(WideToUtf8(opencode.api_key_encrypted)) << "\"}\n";
     json << "  ],\n";
     json << "  \"state\":{\"deepseek\":{";
     json << "\"day_key\":\"" << EscapeJsonString(WideToUtf8(deepseek_state.last_day_key)) << "\",";

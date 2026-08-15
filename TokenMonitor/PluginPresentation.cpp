@@ -67,6 +67,8 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
     const ProviderSettingsEntry* codex_settings = settings.FindProviderSettingsEntry(kCodexProviderId);
     const ProviderRuntimeSnapshot* deepseek = FindProviderRuntimeSnapshot(snapshot, kDeepSeekProviderId);
     const ProviderRuntimeSnapshot* codex = FindProviderRuntimeSnapshot(snapshot, kCodexProviderId);
+    const ProviderSettingsEntry* opencode_settings = settings.FindProviderSettingsEntry(kOpenCodeProviderId);
+    const ProviderRuntimeSnapshot* opencode = FindProviderRuntimeSnapshot(snapshot, kOpenCodeProviderId);
 
     if (deepseek_settings != nullptr)
     {
@@ -77,6 +79,12 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
     {
         presentation.codex_five_hour.enabled = codex_settings->IsItemEnabled(kCodexFiveHourItemId);
         presentation.codex_weekly.enabled = codex_settings->IsItemEnabled(kCodexWeeklyItemId);
+    }
+    if (opencode_settings != nullptr)
+    {
+        presentation.opencode_five_hour.enabled = opencode_settings->IsItemEnabled(kOpenCodeFiveHourItemId);
+        presentation.opencode_weekly.enabled = opencode_settings->IsItemEnabled(kOpenCodeWeeklyItemId);
+        presentation.opencode_monthly.enabled = opencode_settings->IsItemEnabled(kOpenCodeMonthlyItemId);
     }
 
     const bool deepseek_fresh = deepseek != nullptr && deepseek->has_success && !deepseek->is_stale &&
@@ -96,6 +104,20 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
     if (codex_fresh && codex->latest_result.weekly.availability == MetricAvailability::Available)
     {
         presentation.codex_weekly.value = L":" + std::to_wstring(codex->latest_result.weekly.remaining_percent) + L"%";
+    }
+
+    const bool opencode_fresh = opencode != nullptr && opencode->has_success && !opencode->is_stale;
+    if (opencode_fresh && opencode->latest_result.five_hour.availability == MetricAvailability::Available)
+    {
+        presentation.opencode_five_hour.value = L":" + std::to_wstring(opencode->latest_result.five_hour.remaining_percent) + L"%";
+    }
+    if (opencode_fresh && opencode->latest_result.weekly.availability == MetricAvailability::Available)
+    {
+        presentation.opencode_weekly.value = L":" + std::to_wstring(opencode->latest_result.weekly.remaining_percent) + L"%";
+    }
+    if (opencode_fresh && opencode->latest_result.monthly.availability == MetricAvailability::Available)
+    {
+        presentation.opencode_monthly.value = L":" + std::to_wstring(opencode->latest_result.monthly.remaining_percent) + L"%";
     }
 
     std::wostringstream tooltip;
@@ -161,6 +183,35 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
         if (codex != nullptr && codex->last_request_failed && !codex->last_error.empty())
         {
             tooltip << L"\r\n\u9519\u8BEF\uFF1A" << SanitizeError(codex->last_error);
+        }
+    }
+    if (presentation.opencode_five_hour.enabled || presentation.opencode_weekly.enabled || presentation.opencode_monthly.enabled)
+    {
+        tooltip << L"\r\nOpenCode Go";
+        tooltip << L"\r\n\u6765\u6E90\uFF1A" << (opencode_fresh && !opencode->latest_result.source_name.empty() ? opencode->latest_result.source_name : L"--");
+        tooltip << L"\r\n\u65B0\u9C9C\u5EA6\uFF1A" << FormatFreshness(opencode_fresh, opencode != nullptr && opencode->last_request_failed);
+        tooltip << L"\r\n\u6700\u540E\u6210\u529F\uFF1A" << (opencode == nullptr ? L"--" : FormatLastSuccess(opencode->last_success_at_unix));
+        if (opencode_fresh)
+        {
+            if (opencode->latest_result.five_hour.availability == MetricAvailability::Available)
+            {
+                tooltip << L"\r\n5 \u5C0F\u65F6\u5269\u4F59\uFF1A" << opencode->latest_result.five_hour.remaining_percent << L"%";
+                AppendResetTime(tooltip, L"5 \u5C0F\u65F6", opencode->latest_result.five_hour);
+            }
+            if (opencode->latest_result.weekly.availability == MetricAvailability::Available)
+            {
+                tooltip << L"\r\n\u5468\u5269\u4F59\uFF1A" << opencode->latest_result.weekly.remaining_percent << L"%";
+                AppendResetTime(tooltip, L"\u5468", opencode->latest_result.weekly);
+            }
+            if (opencode->latest_result.monthly.availability == MetricAvailability::Available)
+            {
+                tooltip << L"\r\n\u6708\u5269\u4F59\uFF1A" << opencode->latest_result.monthly.remaining_percent << L"%";
+                AppendResetTime(tooltip, L"\u6708", opencode->latest_result.monthly);
+            }
+        }
+        if (opencode != nullptr && opencode->last_request_failed && !opencode->last_error.empty())
+        {
+            tooltip << L"\r\n\u9519\u8BEF\uFF1A" << SanitizeError(opencode->last_error);
         }
     }
     presentation.tooltip = tooltip.str();

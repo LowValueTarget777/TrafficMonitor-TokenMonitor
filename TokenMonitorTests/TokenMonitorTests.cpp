@@ -6,6 +6,7 @@
 #include "../TokenMonitor/OptionsDlg.cpp"
 #include "../TokenMonitor/providers/deepseek/DeepSeekProvider.h"
 #include "../TokenMonitor/providers/codex/CodexProvider.h"
+#include "../TokenMonitor/providers/opencode/OpenCodeProvider.h"
 #include "../TokenMonitor/util/CodexAppServerClient.h"
 #include "../TokenMonitor/util/CodexQuotaReader.h"
 #include "../TokenMonitor/util/SecurityUtils.h"
@@ -270,6 +271,67 @@ void TestDeepSeekResponseParsing()
         R"({"is_available":true,"balance_infos":[{"currency":"CNY","granted_balance":"5.00","topped_up_balance":"75.50"}]})";
     const ProviderPollResult invalid_result = ParseDeepSeekBalanceResponse(invalid_json, L"CNY");
     Assert(!invalid_result.success, "missing total_balance should fail parsing");
+}
+
+void TestOpenCodeResponseParsing()
+{
+    const std::string nested_json =
+        R"({"usage":{"rolling":{"status":"ok","percent":32,"resetsAt":"2026-08-14T19:08:19.283Z"},"weekly":{"status":"ok","percent":38,"resetsAt":"2026-08-17T00:00:00.283Z"},"monthly":{"status":"ok","percent":39,"resetsAt":"2026-09-07T09:32:47.283Z"}}})";
+    const ProviderPollResult nested_result = ParseOpenCodeUsageResponse(nested_json);
+    Assert(nested_result.success, "valid OpenCode response should parse");
+    Assert(nested_result.five_hour.availability == MetricAvailability::Available, "rolling window should map to five-hour");
+    Assert(nested_result.five_hour.used_percent == 32, "rolling used percent mismatch");
+    Assert(nested_result.five_hour.remaining_percent == 68, "rolling remaining percent mismatch");
+    Assert(nested_result.five_hour.duration_minutes == 300, "rolling duration mismatch");
+    Assert(nested_result.five_hour.reset_at_unix == 1786734499, "rolling reset timestamp mismatch");
+    Assert(nested_result.weekly.availability == MetricAvailability::Available, "weekly window should parse");
+    Assert(nested_result.weekly.used_percent == 38, "weekly used percent mismatch");
+    Assert(nested_result.weekly.reset_at_unix == 1786924800, "weekly reset timestamp mismatch");
+    Assert(nested_result.monthly.availability == MetricAvailability::Available, "monthly window should parse");
+    Assert(nested_result.monthly.used_percent == 39, "monthly used percent mismatch");
+    Assert(nested_result.monthly.duration_minutes == 43200, "monthly duration mismatch");
+    Assert(nested_result.monthly.reset_at_unix == 1788773567, "monthly reset timestamp mismatch");
+
+    const std::string flat_json = R"({"rolling":5,"weekly":27,"monthly":34})";
+    const ProviderPollResult flat_result = ParseOpenCodeUsageResponse(flat_json);
+    Assert(flat_result.success, "flat OpenCode response should parse");
+    Assert(flat_result.five_hour.used_percent == 5, "flat rolling percent mismatch");
+    Assert(flat_result.weekly.used_percent == 27, "flat weekly percent mismatch");
+    Assert(flat_result.monthly.used_percent == 34, "flat monthly percent mismatch");
+
+    const std::string invalid_json = R"({"unexpected":true})";
+    const ProviderPollResult invalid_result = ParseOpenCodeUsageResponse(invalid_json);
+    Assert(!invalid_result.success, "response without quota windows should fail parsing");
+}
+
+void TestOpenCodeConfigPersistsApiKey()
+{
+    LoadedConfiguration configuration;
+    configuration.settings.EnsureProviderSettingsEntry(kDeepSeekProviderId);
+    configuration.settings.EnsureProviderSettingsEntry(kCodexProviderId);
+    ProviderSettingsEntry& opencode = configuration.settings.EnsureProviderSettingsEntry(kOpenCodeProviderId);
+    opencode.api_key_encrypted = L"test-encrypted-open-code-key";
+    opencode.refresh_seconds = 300;
+    opencode.enabled_item_ids = {kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId};
+
+    const std::filesystem::path temp_path = std::filesystem::temp_directory_path() / L"tokenmonitor_opencode_roundtrip.json";
+    std::error_code remove_error;
+    std::filesystem::remove(temp_path, remove_error);
+
+    std::wstring error_message;
+    Assert(SaveConfiguration(temp_path.wstring(), configuration, &error_message), "configuration should save");
+
+    const LoadedConfiguration loaded = LoadConfiguration(temp_path.wstring(), &error_message);
+    Assert(error_message.empty(), "configuration should load without error");
+    const ProviderSettingsEntry* loaded_opencode = loaded.settings.FindProviderSettingsEntry(kOpenCodeProviderId);
+    Assert(loaded_opencode != nullptr, "opencode entry should load");
+    Assert(loaded_opencode->api_key_encrypted == L"test-encrypted-open-code-key", "opencode api key should persist across save/load");
+    Assert(loaded_opencode->refresh_seconds == 300, "opencode refresh seconds should persist");
+    Assert(loaded_opencode->IsItemEnabled(kOpenCodeFiveHourItemId), "opencode five-hour item should persist");
+    Assert(loaded_opencode->IsItemEnabled(kOpenCodeWeeklyItemId), "opencode weekly item should persist");
+    Assert(loaded_opencode->IsItemEnabled(kOpenCodeMonthlyItemId), "opencode monthly item should persist");
+
+    std::filesystem::remove(temp_path, remove_error);
 }
 
 void TestDeepSeekAdapterRetainsEncryptedSecretUntilPoll()
@@ -1134,6 +1196,8 @@ int main()
         RunConfigurationPresentationTests();
         TestDailySpendCalculator();
         TestDeepSeekResponseParsing();
+        TestOpenCodeResponseParsing();
+        TestOpenCodeConfigPersistsApiKey();
         TestDeepSeekAdapterRetainsEncryptedSecretUntilPoll();
         TestProviderAdaptersSharePollContract();
         TestProviderCatalog();

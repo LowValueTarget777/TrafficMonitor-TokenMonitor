@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\diagnose-codex.ps1
 5. 校验准备发布的版本与插件元数据完全一致。参数不包含标签前缀 `v`：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.2.0
 ```
 
 ## 生成发布包
@@ -87,9 +87,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 正式发布示例：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.1.0
-git tag -a v1.1.0 -m "Release v1.1.0"
-git push origin v1.1.0
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.2.0
+git tag -a v1.2.0 -m "Release v1.2.0"
+git push origin v1.2.0
 ```
 
 创建和推送标签属于明确的发布操作。普通开发、PR 验证和手动打包不得创建 tag 或 GitHub Release。

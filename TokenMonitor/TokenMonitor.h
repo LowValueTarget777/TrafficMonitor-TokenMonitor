@@ -1,4 +1,4 @@
-﻿#pragma once
+#pragma once
 
 #include "PluginInterface.h"
 #include "PluginPresentation.h"
@@ -31,6 +31,9 @@ private:
     CTextDisplayItem m_today_spend_item;
     CTextDisplayItem m_codex_five_hour_item;
     CTextDisplayItem m_codex_weekly_item;
+    CTextDisplayItem m_opencode_five_hour_item;
+    CTextDisplayItem m_opencode_weekly_item;
+    CTextDisplayItem m_opencode_monthly_item;
     ProviderMonitorService m_service;
     std::wstring m_tooltip_info;
     std::wstring m_config_path;

@@ -4,7 +4,7 @@
 [![Release](https://img.shields.io/github/v/release/LowValueTarget777/TrafficMonitor-TokenMonitor?display_name=tag&sort=semver)](https://github.com/LowValueTarget777/TrafficMonitor-TokenMonitor/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-`TrafficMonitor-TokenMonitor` 是一个面向 [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor) 的 Windows 任务栏插件。插件文件名为 `TokenMonitor.dll`，可以同时显示 DeepSeek 余额与当日消耗，以及 Codex 账户当前返回的额度窗口。
+`TrafficMonitor-TokenMonitor` 是一个面向 [TrafficMonitor](https://github.com/zhongyang219/TrafficMonitor) 的 Windows 任务栏插件。插件文件名为 `TokenMonitor.dll`，可以同时显示 DeepSeek 余额与当日消耗，以及 Codex 与 OpenCode Go 账户当前返回的额度窗口。
 
 当前发布平台为 **x64**。插件架构必须与 `TrafficMonitor.exe` 一致。
 
@@ -16,17 +16,18 @@
 | --- | --- | --- | --- |
 | DeepSeek | `DS余额`、`DS日` | 官方余额 API | 30 秒 |
 | Codex | `CX5`、`CX周` | 本机官方 app-server 或本机会话快照 | 120 秒 |
+| OpenCode Go | `OC5`、`OC周`、`OC月` | OpenCode Go 官方额度 API | 300 秒 |
 
 - 每个显示项都能在 TrafficMonitor 中独立启用或关闭。
 - 设置页中的 Provider 下拉框只切换当前编辑页面，不会隐藏其他 Provider 已启用的任务栏项目。
 - 所有网络、进程和文件读取均在后台工作线程执行，任务栏刷新只读取缓存。
-- DeepSeek API Key 使用 Windows DPAPI 按当前 Windows 用户加密保存。
+- DeepSeek 与 OpenCode Go 的 API Key 使用 Windows DPAPI 按当前 Windows 用户加密保存。
 - Codex 只显示数据源实际返回的额度窗口，不推测不存在的限制。
 
 任务栏文本示例：
 
 ```text
-DS余额:84.47  DS日:0.12  CX5:80%  CX周:27%
+DS余额:84.47  DS日:0.12  CX5:80%  CX周:27%  OC5:95%  OC周:73%  OC月:66%
 ```
 
 鼠标悬停可以查看数据来源、新鲜度、最后成功时间、可用窗口、重置时间与脱敏错误摘要。
@@ -38,7 +39,7 @@ DS余额:84.47  DS日:0.12  CX5:80%  CX周:27%
 3. 退出 TrafficMonitor。
 4. 将压缩包中的 `TokenMonitor.dll` 放入 TrafficMonitor 的 `plugins` 目录。
 5. 重新启动 TrafficMonitor，在“插件管理”中确认 `TokenMonitor` 显示为加载成功。
-6. 打开插件设置，分别配置 DeepSeek 与 Codex，并勾选需要显示的项目。
+6. 打开插件设置，分别配置 DeepSeek、Codex 与 OpenCode Go，并勾选需要显示的项目。
 
 发布包还包含 `README.md`、`LICENSE` 和 `CHANGELOG.md`。如果插件无法加载，请优先检查 DLL 与 TrafficMonitor 的架构是否一致，并安装最新的 Microsoft Visual C++ 运行库。
 
@@ -81,10 +82,29 @@ Codex 刷新间隔范围为 60-3600 秒，默认 120 秒。插件会独立识别
 
 插件不会从旧快照补入最新响应中已经缺失的窗口。整个来源暂时失败时，可以短期保留仍处于新鲜期内的最后成功快照；超过新鲜度阈值后显示 `--`。
 
+## OpenCode Go
+
+### 配置
+
+1. 在 [OpenCode](https://opencode.ai) 控制台创建 OpenCode Go 订阅，并获取 API Key。
+2. 打开 TokenMonitor 设置，在 Provider 下拉框中选择 `OpenCode Go`。
+3. 填入 API Key，并设置刷新间隔。
+4. 勾选需要显示的额度窗口（`OC5`、`OC周`、`OC月`），保存设置。
+
+OpenCode Go 刷新间隔范围为 60-3600 秒，默认 300 秒。插件查询官方额度接口，独立识别三个窗口：
+
+- 滚动窗口（5 小时）显示为 `OC5`。
+- 周窗口显示为 `OC周`。
+- 月窗口显示为 `OC月`。
+- 当前账户未返回某个窗口时，对应项目显示 `--`。
+
+任务栏显示每个窗口的剩余额度百分比，tooltip 中会显示来源、新鲜度与重置时间。API Key 同样使用 Windows DPAPI 按当前 Windows 用户加密保存，不会以明文写入配置文件。
+
 ## 隐私与安全
 
 - Codex `Auto` 只调用本机安装的官方 app-server。
 - Codex `Local` 只读取已知会话目录中的额度事件。
+- OpenCode Go 只调用官方额度接口，使用设置中保存的 API Key。
 - 插件不读取 `auth.json`，不读取浏览器 Cookie，也不调用内部 ChatGPT 端点。
 - 诊断脚本不输出账户标识、令牌、原始 JSONL、原始 RPC 响应或完整 stderr。
 - 任务栏和 tooltip 只显示余额、额度与脱敏状态摘要。
@@ -167,6 +187,7 @@ TrafficMonitor-TokenMonitor/
 |   |-- core/                      # 配置、Provider 注册、轮询与快照
 |   |-- providers/deepseek/        # DeepSeek Adapter
 |   |-- providers/codex/           # Codex Adapter
+|   |-- providers/opencode/        # OpenCode Go Adapter
 |   `-- util/                      # HTTP、DPAPI、时间与本机来源工具
 |-- TokenMonitorTests/             # x64 测试工程
 |-- scripts/                       # 构建、测试、诊断、版本校验与打包

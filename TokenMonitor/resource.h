@@ -14,6 +14,9 @@
 #define IDC_CHECK_TODAY_SPEND               1004
 #define IDC_CHECK_CODEX_FIVE_HOUR           1007
 #define IDC_CHECK_CODEX_WEEKLY              1008
+#define IDC_CHECK_OPENCODE_FIVE_HOUR        1012
+#define IDC_CHECK_OPENCODE_WEEKLY           1013
+#define IDC_CHECK_OPENCODE_MONTHLY          1014
 #define IDC_COMBO_PROVIDER                  1009
 #define IDC_COMBO_CODEX_SOURCE_MODE         1010
 #define IDC_EDIT_CODEX_REFRESH_SECONDS      1011

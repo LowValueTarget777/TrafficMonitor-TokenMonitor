@@ -18,6 +18,9 @@ enum class ProviderDisplayItem
     TodaySpend,
     CodexFiveHour,
     CodexWeekly,
+    OpenCodeFiveHour,
+    OpenCodeWeekly,
+    OpenCodeMonthly,
 };
 
 struct ProviderDialogLayout

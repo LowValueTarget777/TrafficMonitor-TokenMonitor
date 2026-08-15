@@ -1,4 +1,4 @@
-﻿// Microsoft Visual C++ generated resource script.
+// Microsoft Visual C++ generated resource script.
 //
 #include "resource.h"
 
@@ -74,6 +74,9 @@ BEGIN
     CONTROL         "Today",IDC_CHECK_TODAY_SPEND,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,131,168,111,10
     CONTROL         "CX5",IDC_CHECK_CODEX_FIVE_HOUR,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,186,111,10
     CONTROL         "Weekly",IDC_CHECK_CODEX_WEEKLY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,131,186,111,10
+    CONTROL         "OC5",IDC_CHECK_OPENCODE_FIVE_HOUR,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,204,111,10
+    CONTROL         "OC Weekly",IDC_CHECK_OPENCODE_WEEKLY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,131,204,111,10
+    CONTROL         "OC Monthly",IDC_CHECK_OPENCODE_MONTHLY,"Button",BS_AUTOCHECKBOX | WS_TABSTOP,10,222,111,10
     DEFPUSHBUTTON   "OK",IDOK,138,194,50,14
     PUSHBUTTON      "Cancel",IDCANCEL,192,194,50,14
 END
@@ -115,8 +118,8 @@ END
 //
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 1,1,0,0
-PRODUCTVERSION 1,1,0,0
+FILEVERSION 1,2,0,0
+PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
 #ifdef _DEBUG
  FILEFLAGS 0x1L
@@ -133,12 +136,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "lowvaluetarget"
             VALUE "FileDescription", "TokenMonitor"
-            VALUE "FileVersion", "1.1.0.0"
+            VALUE "FileVersion", "1.2.0.0"
             VALUE "InternalName", "TokenMonitor.dll"
             VALUE "LegalCopyright", "Copyright (C) 2026"
             VALUE "OriginalFilename", "TokenMonitor.dll"
             VALUE "ProductName", "TokenMonitor"
-            VALUE "ProductVersion", "1.1.0.0"
+            VALUE "ProductVersion", "1.2.0.0"
         END
     END
     BLOCK "VarFileInfo"

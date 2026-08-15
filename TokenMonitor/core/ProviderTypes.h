@@ -57,6 +57,7 @@ struct ProviderPollResult
     std::optional<ProviderBalanceSnapshot> balance;
     QuotaWindowSnapshot five_hour;
     QuotaWindowSnapshot weekly;
+    QuotaWindowSnapshot monthly;
     std::wstring source_name;
     long long fetched_at_unix = 0;
     std::wstring error_message;

@@ -29,7 +29,7 @@ if ($Version -cne $projectVersion) {
 }
 
 $resourcePath = Join-Path (Get-RepositoryRoot) 'TokenMonitor\TokenMonitor.rc'
-$resourceContent = Get-Content -LiteralPath $resourcePath -Raw -Encoding Unicode
+$resourceContent = Get-Content -LiteralPath $resourcePath -Raw -Encoding UTF8
 $resourceTuple = $Version.Replace('.', ',') + ',0'
 $resourceString = "$Version.0"
 $resourceChecks = @(

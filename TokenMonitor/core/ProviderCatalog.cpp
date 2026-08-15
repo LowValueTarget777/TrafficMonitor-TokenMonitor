@@ -3,6 +3,7 @@
 #include "PluginSettings.h"
 #include "../providers/codex/CodexProvider.h"
 #include "../providers/deepseek/DeepSeekProvider.h"
+#include "../providers/opencode/OpenCodeProvider.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -34,7 +35,19 @@ std::vector<ProviderDefinition> BuildSupportedProviders()
     codex.settings_fields = {L"source_mode", L"refresh_seconds"};
     codex.factory = CreateCodexProviderAdapter;
     codex.refresh_seconds_resolver = ResolveCodexProviderRefreshSeconds;
-    return {deepseek, codex};
+
+    ProviderDefinition opencode;
+    opencode.id = kOpenCodeProviderId;
+    opencode.display_name = L"OpenCode Go";
+    opencode.taskbar_prefix = L"OC";
+    opencode.api_key_label = L"OpenCode Go API Key";
+    opencode.requires_api_key = true;
+    opencode.supports_refresh_interval = true;
+    opencode.supported_item_ids = {kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId};
+    opencode.settings_fields = {L"api_key_encrypted", L"refresh_seconds"};
+    opencode.factory = CreateOpenCodeProviderAdapter;
+    opencode.refresh_seconds_resolver = ResolveOpenCodeProviderRefreshSeconds;
+    return {deepseek, codex, opencode};
 }
 
 const std::vector<ProviderDefinition> kSupportedProviders = BuildSupportedProviders();

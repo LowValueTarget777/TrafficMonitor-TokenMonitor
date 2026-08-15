@@ -1,6 +1,6 @@
 # Provider 接入指南
 
-TokenMonitor 通过统一 adapter 接入数据来源。当前仓库只注册 DeepSeek 与 Codex；扩展时必须沿用本指南的 `IProviderAdapter::Poll()`、metadata、设置和工作线程路径，不要创建第二套调度或设置架构。
+TokenMonitor 通过统一 adapter 接入数据来源。当前仓库注册 DeepSeek、Codex 与 OpenCode Go；扩展时必须沿用本指南的 `IProviderAdapter::Poll()`、metadata、设置和工作线程路径，不要创建第二套调度或设置架构。
 
 ## 1. Adapter 接口
 
@@ -62,7 +62,7 @@ return result;
 | `factory` | `ProviderAdapterFactory`，从设置创建 adapter |
 | `refresh_seconds_resolver` | 可选；对 provider 刷新范围做最终归一化 |
 
-DeepSeek 和 Codex 的现有定义是唯一内置参考。不要仅修改下拉框；catalog 是调度、配置和 UI metadata 的共同事实来源。
+DeepSeek、Codex 和 OpenCode Go 的现有定义是唯一内置参考。不要仅修改下拉框；catalog 是调度、配置和 UI metadata 的共同事实来源。
 
 ## 3. 设置字段与稳定 ID
 
@@ -70,6 +70,7 @@ DeepSeek 和 Codex 的现有定义是唯一内置参考。不要仅修改下拉�
 
 - DeepSeek：`api_key_encrypted`、`currency_preference`、`refresh_seconds`
 - Codex：`source_mode`、`refresh_seconds`
+- OpenCode Go：`api_key_encrypted`、`refresh_seconds`
 
 显示项使用稳定 ID：
 
@@ -78,6 +79,9 @@ DeepSeekBalance
 DeepSeekTodaySpend
 CodexFiveHour
 CodexWeekly
+OpenCodeFiveHour
+OpenCodeWeekly
+OpenCodeMonthly
 ```
 
 稳定 ID 用于 TrafficMonitor 项目标识、配置迁移和 enabled-item 查找。文案、排序或前缀变化不得修改 ID。新增 ID 时同步默认设置、配置读写/迁移、catalog、展示层和测试。

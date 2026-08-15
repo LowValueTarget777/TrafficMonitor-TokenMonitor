@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 - 2026-08-15
+
+### 新增
+
+- 新增 OpenCode Go Provider：通过官方额度接口显示 5 小时滚动、周、月三个额度窗口（`OC5`、`OC周`、`OC月`），API Key 使用 DPAPI 按当前 Windows 用户加密保存。
+- 新增 `scripts/diagnose-opencode.ps1` 脱敏诊断脚本，用于检查 OpenCode Go API Key、额度接口与响应格式。
+
 ## 1.1.0 - 2026-07-15
 
 ### 新增

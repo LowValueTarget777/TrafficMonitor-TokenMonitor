@@ -15,6 +15,11 @@ const ProviderDialogLayout kCodexDialogLayout = {
     {ProviderDisplayItem::CodexFiveHour, ProviderDisplayItem::CodexWeekly},
     L""};
 
+const ProviderDialogLayout kOpenCodeDialogLayout = {
+    {ProviderConnectionField::ApiKey, ProviderConnectionField::RefreshSeconds},
+    {ProviderDisplayItem::OpenCodeFiveHour, ProviderDisplayItem::OpenCodeWeekly, ProviderDisplayItem::OpenCodeMonthly},
+    L""};
+
 bool IsFullWidthConnectionField(ProviderConnectionField field)
 {
     return field == ProviderConnectionField::ApiKey ||
@@ -28,6 +33,10 @@ const ProviderDialogLayout& GetProviderDialogLayout(const std::wstring& provider
     if (_wcsicmp(provider_id.c_str(), L"codex") == 0)
     {
         return kCodexDialogLayout;
+    }
+    if (_wcsicmp(provider_id.c_str(), L"opencode") == 0)
+    {
+        return kOpenCodeDialogLayout;
     }
 
     return kDeepSeekDialogLayout;
@@ -64,6 +73,12 @@ std::wstring GetDisplayItemLabel(ProviderDisplayItem item, const std::wstring& t
         return L"5 \u5C0F\u65F6\u989D\u5EA6\uFF08CX5\uFF09";
     case ProviderDisplayItem::CodexWeekly:
         return L"\u5468\u989D\u5EA6\uFF08CX\u5468\uFF09";
+    case ProviderDisplayItem::OpenCodeFiveHour:
+        return L"5 \u5C0F\u65F6\u989D\u5EA6\uFF08OC5\uFF09";
+    case ProviderDisplayItem::OpenCodeWeekly:
+        return L"\u5468\u989D\u5EA6\uFF08OC\u5468\uFF09";
+    case ProviderDisplayItem::OpenCodeMonthly:
+        return L"\u6708\u989D\u5EA6\uFF08OC\u6708\uFF09";
     default:
         return {};
     }

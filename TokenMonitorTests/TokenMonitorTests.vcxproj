@@ -172,6 +172,7 @@
     <ClInclude Include="..\TokenMonitor\PluginPresentation.h" />
     <ClInclude Include="..\TokenMonitor\providers\deepseek\DeepSeekProvider.h" />
     <ClInclude Include="..\TokenMonitor\providers\codex\CodexProvider.h" />
+    <ClInclude Include="..\TokenMonitor\providers\opencode\OpenCodeProvider.h" />
     <ClInclude Include="..\TokenMonitor\util\CodexAppServerClient.h" />
     <ClInclude Include="..\TokenMonitor\util\CodexQuotaReader.h" />
     <ClInclude Include="..\TokenMonitor\util\SecurityUtils.h" />
@@ -189,6 +190,7 @@
     <ClCompile Include="..\TokenMonitor\PluginPresentation.cpp" />
     <ClCompile Include="..\TokenMonitor\providers\deepseek\DeepSeekProvider.cpp" />
     <ClCompile Include="..\TokenMonitor\providers\codex\CodexProvider.cpp" />
+    <ClCompile Include="..\TokenMonitor\providers\opencode\OpenCodeProvider.cpp" />
     <ClCompile Include="..\TokenMonitor\util\CodexAppServerClient.cpp" />
     <ClCompile Include="..\TokenMonitor\util\CodexQuotaReader.cpp" />
     <ClCompile Include="..\TokenMonitor\util\SecurityUtils.cpp" />

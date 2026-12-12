@@ -1,8 +1,10 @@
 #include "CodexQuotaReader.h"
 
-#include "../core\JsonUtils.h"
+#include "../core/JsonUtils.h"
 #include "CodexAppServerClient.h"
 #include "StringUtils.h"
+#include "TimeUtils.h"
+#include <cmath>
 
 #include <Windows.h>
 
@@ -12,6 +14,7 @@
 #include <ctime>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <memory>
 #include <optional>
@@ -36,24 +39,6 @@ std::wstring FormatUnixTimestamp(long long unix_timestamp)
     std::wostringstream stream;
     stream << std::put_time(&local_time, L"%Y-%m-%d %H:%M:%S");
     return stream.str();
-}
-
-std::optional<long long> ParseIso8601UtcTimestamp(const std::string& timestamp)
-{
-    if (timestamp.size() < 19)
-    {
-        return std::nullopt;
-    }
-
-    std::tm parsed_time{};
-    std::istringstream stream(timestamp.substr(0, 19));
-    stream >> std::get_time(&parsed_time, "%Y-%m-%dT%H:%M:%S");
-    if (stream.fail())
-    {
-        return std::nullopt;
-    }
-
-    return static_cast<long long>(_mkgmtime(&parsed_time));
 }
 
 void FinalizeWindow(CodexQuotaWindow* window)
@@ -104,7 +89,7 @@ void NormalizeWindowForTime(CodexQuotaWindow* window, long long now_unix)
     }
 
     const long long reset_after_seconds = window->reset_at_unix - now_unix;
-    window->reset_after_seconds = static_cast<int>(reset_after_seconds);
+    window->reset_after_seconds = static_cast<int>((std::min)(reset_after_seconds, 2147483647LL));
 }
 
 bool ParseSessionQuotaSnapshot(const std::string& log_entry, long long source_timestamp_unix, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
@@ -122,7 +107,7 @@ bool ParseSessionQuotaSnapshot(const std::string& log_entry, long long source_ti
     }
 
     const std::optional<std::string> rate_limits_json = JsonUtils::ExtractObject(*payload_json, "rate_limits");
-    if (!rate_limits_json.has_value())
+    if (!rate_limits_json || !IsCodexLimitGroup(*rate_limits_json))
     {
         return false;
     }
@@ -137,6 +122,8 @@ bool ParseSessionQuotaSnapshot(const std::string& log_entry, long long source_ti
         line_timestamp = ParseIso8601UtcTimestamp(*timestamp_text);
     }
     const long long effective_timestamp = line_timestamp.value_or(source_timestamp_unix);
+    if (effective_timestamp <= 0 || (timestamp_text && !line_timestamp))
+        return false;
 
     auto parse_window = [&](const std::optional<std::string>& window_json, CodexQuotaWindow* window) {
         if (!window_json.has_value() || window == nullptr)
@@ -144,12 +131,19 @@ bool ParseSessionQuotaSnapshot(const std::string& log_entry, long long source_ti
             return false;
         }
 
-        window->used_percent = JsonUtils::ExtractInt(*window_json, "used_percent").value_or(-1);
+        const auto percent = JsonUtils::ExtractDouble(*window_json, "used_percent");
+        if (!percent || *percent < 0)
+            return false;
+        window->used_percent = static_cast<int>(std::round((std::min)(100.0, *percent)));
         window->window_minutes = JsonUtils::ExtractInt(*window_json, "window_minutes").value_or(0);
-        window->reset_at_unix = JsonUtils::ExtractInt(*window_json, "resets_at").value_or(JsonUtils::ExtractInt(*window_json, "reset_at").value_or(0));
+        const double reset = JsonUtils::ExtractDouble(*window_json, "resets_at").value_or(
+            JsonUtils::ExtractDouble(*window_json, "reset_at").value_or(0));
+        if (reset < 0 || reset > 32503680000.0)
+            return false;
+        window->reset_at_unix = static_cast<long long>(reset);
         if (effective_timestamp > 0)
         {
-            window->reset_after_seconds = static_cast<int>((std::max)(0LL, window->reset_at_unix - effective_timestamp));
+            window->reset_after_seconds = static_cast<int>(std::clamp(window->reset_at_unix - effective_timestamp, 0LL, 2147483647LL));
         }
         return window->used_percent >= 0 && window->window_minutes > 0;
     };
@@ -160,6 +154,14 @@ bool ParseSessionQuotaSnapshot(const std::string& log_entry, long long source_ti
     const bool has_secondary = parse_window(secondary_json, &secondary);
     if (!has_primary && !has_secondary)
     {
+        if (JsonUtils::GetValueType(*rate_limits_json, "primary") == JsonUtils::ValueType::Null &&
+            JsonUtils::GetValueType(*rate_limits_json, "secondary") == JsonUtils::ValueType::Null)
+        {
+            snapshot->explicit_empty = true;
+            snapshot->source_timestamp_unix = effective_timestamp;
+            snapshot->source_name = L"local-session";
+            return true;
+        }
         if (error_message != nullptr)
         {
             *error_message = L"Codex session quota payload does not contain a valid quota window.";
@@ -201,6 +203,18 @@ std::wstring GetEnvironmentValue(const wchar_t* name)
 }
 }
 
+bool IsCodexLimitGroup(const std::string& object)
+{
+    for (const auto* key : {"limit_id", "limitId"})
+    {
+        const auto type = JsonUtils::GetValueType(object, key);
+        if (type != JsonUtils::ValueType::Missing && type != JsonUtils::ValueType::Null &&
+            JsonUtils::ExtractString(object, key).value_or("") != "codex")
+            return false;
+    }
+    return true;
+}
+
 std::wstring DefaultCodexHomePath()
 {
     const std::wstring codex_home = GetEnvironmentValue(L"CODEX_HOME");
@@ -216,11 +230,6 @@ std::wstring DefaultCodexHomePath()
     }
 
     return L"C:\\Users\\Default\\.codex";
-}
-
-std::wstring DefaultCodexLogDatabasePath()
-{
-    return DefaultCodexHomePath();
 }
 
 std::vector<CodexQuotaReadSource> BuildCodexQuotaReadSourceOrder(const std::wstring& mode)
@@ -261,191 +270,205 @@ bool IsCodexQuotaSnapshotFresh(const CodexQuotaSnapshot& snapshot, long long now
 
     if (now_unix < snapshot.source_timestamp_unix)
     {
-        return true;
+        return snapshot.source_timestamp_unix - now_unix <= 60;
     }
 
     return (now_unix - snapshot.source_timestamp_unix) <= max_age_seconds;
 }
 
-bool TryReadLatestQuotaFromSessionFile(const std::filesystem::path& session_file, CodexQuotaSnapshot* snapshot)
+bool CodexSessionIndex::UpdateFile(const std::filesystem::path& path, FileState& state,
+    uintmax_t size, uint64_t modified)
 {
-    std::error_code error_code;
-    const uintmax_t file_size = std::filesystem::file_size(session_file, error_code);
-    if (error_code || file_size == 0)
-    {
-        return false;
-    }
+    if (state.scanned && state.size == size && state.modified == modified)
+        return true;
 
-    constexpr uintmax_t kMaxTailBytes = 8ULL * 1024ULL * 1024ULL;
-    const uintmax_t read_size = (std::min)(file_size, kMaxTailBytes);
-
-    std::ifstream input(session_file, std::ios::binary);
+    std::ifstream input(path, std::ios::binary);
     if (!input)
-    {
         return false;
-    }
+    auto read = [&](uintmax_t offset, size_t length, std::string& bytes) {
+        input.seekg(static_cast<std::streamoff>(offset));
+        bytes.resize(length);
+        input.read(bytes.data(), static_cast<std::streamsize>(length));
+        read_bytes_ += static_cast<size_t>(input.gcount());
+        return input && input.gcount() == static_cast<std::streamsize>(length);
+    };
 
-    input.seekg(static_cast<std::streamoff>(file_size - read_size), std::ios::beg);
-    std::string buffer(static_cast<size_t>(read_size), '\0');
-    input.read(buffer.data(), static_cast<std::streamsize>(buffer.size()));
-    buffer.resize(static_cast<size_t>(input.gcount()));
-
-    CodexQuotaSnapshot newest_snapshot;
-    bool found_snapshot = false;
-    size_t line_end = buffer.size();
-    while (line_end > 0)
+    // Check the previous boundary before treating growth as an append.
+    const std::hash<std::string_view> hash;
+    bool append = state.scanned && size > state.size && state.tail_length != 0;
+    if (append)
     {
-        const size_t line_start = buffer.rfind('\n', line_end - 1);
-        const size_t content_start = (line_start == std::string::npos) ? 0 : line_start + 1;
-        std::string line = buffer.substr(content_start, line_end - content_start);
-        if (!line.empty() && line.back() == '\r')
+        std::string previous;
+        const auto length = state.tail_length;
+        append = read(state.size - length, length, previous) && hash(previous) == state.tail_hash;
+    }
+    FileState next;
+    next.size = size;
+    next.modified = modified;
+    next.scanned = true;
+    if (append)
+        next.newest = state.newest;
+    const uintmax_t max_tail = 8ULL * 1024 * 1024;
+    const uintmax_t start = (std::max)(append ? state.resume : uintmax_t(0),
+        size > max_tail ? size - max_tail : uintmax_t(0));
+    uintmax_t end = size;
+    std::string partial;
+    bool first_block = true;
+    bool found_event = false;
+    bool discard_long_line = false;
+    while (end > start)
+    {
+        const size_t count = static_cast<size_t>((std::min)(end - start, uintmax_t(65536)));
+        end -= count;
+        std::string block;
+        if (!read(end, count, block))
+            return false;
+        if (first_block)
         {
-            line.pop_back();
+            const size_t signature = (std::min)(count, size_t(64));
+            next.tail_length = signature;
+            next.tail_hash = hash(std::string_view(block).substr(count - signature));
+            const size_t newline = block.rfind('\n');
+            next.resume = newline == std::string::npos ? start : end + newline + 1;
+            first_block = false;
         }
-
-        if (line.find("\"rate_limits\"") != std::string::npos)
+        if (!discard_long_line)
+            block += partial;
+        size_t begin = 0;
+        if (end > start || (start != 0 && (!append || state.resume != start)))
         {
-            CodexQuotaSnapshot candidate;
-            std::wstring ignored_error;
-            if (ParseCodexQuotaSnapshotFromLogEntry(line, 0, &candidate, &ignored_error))
+            const auto first_newline = block.find('\n');
+            if (first_newline == std::string::npos)
             {
-                if (!found_snapshot || candidate.source_timestamp_unix > newest_snapshot.source_timestamp_unix)
+                // A huge unrelated event must not force repeated copies of a multi-MiB line.
+                discard_long_line = discard_long_line || block.size() > 1024 * 1024;
+                if (!discard_long_line)
+                    partial = std::move(block);
+                continue;
+            }
+            discard_long_line = false;
+            partial = block.substr(0, first_newline);
+            begin = first_newline + 1;
+        }
+        for (size_t pos = begin; pos < block.size();)
+        {
+            const auto newline = block.find('\n', pos);
+            const std::string_view line(block.data() + pos,
+                (newline == std::string::npos ? block.size() : newline) - pos);
+            if (line.find("\"rate_limits\"") != std::string_view::npos)
+            {
+                CodexQuotaSnapshot candidate;
+                if (ParseCodexQuotaSnapshotFromLogEntry(std::string(line), 0, &candidate, nullptr) &&
+                    candidate.source_timestamp_unix <= std::time(nullptr) + 60)
                 {
-                    newest_snapshot = candidate;
-                    found_snapshot = true;
+                    if (candidate.source_timestamp_unix >= next.newest.source_timestamp_unix)
+                        next.newest = std::move(candidate);
+                    found_event = true;
                 }
             }
+            if (newline == std::string::npos)
+                break;
+            pos = newline + 1;
         }
-
-        if (line_start == std::string::npos)
-        {
+        if (found_event && !append)
             break;
-        }
-        line_end = line_start;
     }
-
-    if (found_snapshot)
-    {
-        *snapshot = newest_snapshot;
-    }
-    return found_snapshot;
+    state = std::move(next);
+    return true;
 }
 
-bool TryReadLatestQuotaFromJsonlDirectory(
-    const std::filesystem::path& directory_path,
-    bool recursive,
-    const wchar_t* source_name,
-    CodexQuotaSnapshot* snapshot,
-    std::wstring* error_message)
+bool CodexSessionIndex::Read(const std::wstring& home, CodexQuotaSnapshot* snapshot,
+    std::wstring* error, bool include_archived)
 {
-    if (snapshot == nullptr)
-    {
-        if (error_message != nullptr)
-        {
-            *error_message = L"The Codex session quota output pointer is null.";
-        }
+    namespace fs = std::filesystem;
+    if (error)
+        error->clear();
+    if (!snapshot || home.empty())
         return false;
-    }
-
-    std::error_code error_code;
-    if (!std::filesystem::exists(directory_path, error_code))
+    *snapshot = {};
+    read_bytes_ = 0;
+    struct Candidate
     {
-        if (error_message != nullptr)
-        {
-            *error_message = L"The Codex session directory was not found.";
-        }
-        return false;
-    }
-
-    struct SessionFile
-    {
-        std::filesystem::path path;
-        std::filesystem::file_time_type last_write_time;
+        fs::path path;
+        uint64_t modified;
+        uintmax_t size;
+        bool archived;
     };
-
-    std::vector<SessionFile> session_files;
-    auto append_if_candidate = [&](const std::filesystem::directory_entry& entry) {
-        if (!entry.is_regular_file(error_code) || entry.path().extension() != L".jsonl")
-        {
-            return;
-        }
-
-        session_files.push_back({entry.path(), entry.last_write_time(error_code)});
-    };
-
-    if (recursive)
+    std::vector<Candidate> candidates;
+    // Directory timestamps can be identical across multiple creates. Enumerate names
+    // and metadata in one pass, then use the per-file cache to avoid reading unchanged logs.
+    auto combine = [](DWORD high, DWORD low) { return (uint64_t(high) << 32) | low; };
+    for (bool archive : {false, true})
     {
-        for (std::filesystem::recursive_directory_iterator iterator(directory_path, std::filesystem::directory_options::skip_permission_denied, error_code), end;
-             !error_code && iterator != end;
-             iterator.increment(error_code))
+        if (archive && !include_archived)
+            continue;
+        std::vector<fs::path> pending{fs::path(home) / (archive ? L"archived_sessions" : L"sessions")};
+        while (!pending.empty())
         {
-            append_if_candidate(*iterator);
+            const auto dir = std::move(pending.back());
+            pending.pop_back();
+            WIN32_FIND_DATAW info{};
+            struct Search
+            {
+                HANDLE handle;
+                ~Search() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
+            } search{FindFirstFileExW((dir / L"*").c_str(), FindExInfoBasic, &info,
+                FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH)};
+            if (search.handle == INVALID_HANDLE_VALUE)
+                continue;
+            do
+            {
+                const std::wstring_view name(info.cFileName);
+                if (name == L"." || name == L".." || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    continue;
+                if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                {
+                    pending.emplace_back(dir / info.cFileName);
+                    continue;
+                }
+                const auto size = combine(info.nFileSizeHigh, info.nFileSizeLow);
+                if (!size || name.size() < 6 || name.substr(name.size() - 6) != L".jsonl")
+                    continue;
+                const auto& time = info.ftLastWriteTime;
+                candidates.push_back({dir / info.cFileName, combine(time.dwHighDateTime, time.dwLowDateTime), size, archive});
+            } while (FindNextFileW(search.handle, &info));
         }
     }
-    else
-    {
-        for (std::filesystem::directory_iterator iterator(directory_path, std::filesystem::directory_options::skip_permission_denied, error_code), end;
-             !error_code && iterator != end;
-             iterator.increment(error_code))
-        {
-            append_if_candidate(*iterator);
-        }
-    }
-
-    std::sort(session_files.begin(), session_files.end(), [](const SessionFile& left, const SessionFile& right) {
-        return left.last_write_time > right.last_write_time;
+    std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
+        return a.modified > b.modified;
     });
-
-    constexpr size_t kMaxSessionFilesToScan = 20;
-    const size_t files_to_scan = (std::min)(session_files.size(), kMaxSessionFilesToScan);
-    CodexQuotaSnapshot newest_snapshot;
-    bool found_snapshot = false;
-    for (size_t index = 0; index < files_to_scan; ++index)
+    std::map<fs::path, FileState> current;
+    for (const auto& candidate : candidates)
     {
-        CodexQuotaSnapshot candidate;
-        if (TryReadLatestQuotaFromSessionFile(session_files[index].path, &candidate) &&
-            (!found_snapshot || candidate.source_timestamp_unix > newest_snapshot.source_timestamp_unix))
+        auto existing = files_.extract(candidate.path);
+        auto& state = current[candidate.path];
+        if (existing)
+            state = std::move(existing.mapped());
+        // Bound cold-start I/O. Unscanned entries remain eligible on subsequent polls.
+        if (read_bytes_ >= 16 * 1024 * 1024 &&
+            (!state.scanned || state.modified != candidate.modified || state.size != candidate.size))
+            continue;
+        if (!UpdateFile(candidate.path, state, candidate.size, candidate.modified))
+            continue;
+        const auto ts = state.newest.source_timestamp_unix;
+        if (ts > snapshot->source_timestamp_unix ||
+            (ts > 0 && ts == snapshot->source_timestamp_unix && !candidate.archived))
         {
-            newest_snapshot = candidate;
-            found_snapshot = true;
+            *snapshot = state.newest;
+            snapshot->source_name = candidate.archived ? L"local-archived-session" : L"local-session";
         }
     }
-
-    if (found_snapshot)
-    {
-        if (source_name != nullptr && source_name[0] != L'\0')
-        {
-            newest_snapshot.source_name = source_name;
-        }
-        *snapshot = newest_snapshot;
+    files_.swap(current);
+    if (snapshot->source_timestamp_unix > 0)
         return true;
-    }
-
-    if (error_message != nullptr)
-    {
-        *error_message = L"The Codex session files do not contain a recognized quota record.";
-    }
+    if (error)
+        *error = L"\u672c\u5730\u4f1a\u8bdd\u6ca1\u6709\u53ef\u7528\u7684 Codex \u4e3b\u989d\u5ea6\u8bb0\u5f55";
     return false;
 }
 
-bool TryReadLatestCodexSessionQuotaSnapshot(const std::wstring& codex_home_path, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
+bool TryReadLatestCodexSessionQuotaSnapshot(const std::wstring& home, CodexQuotaSnapshot* snapshot, std::wstring* error)
 {
-    return TryReadLatestQuotaFromJsonlDirectory(
-        std::filesystem::path(codex_home_path) / L"sessions",
-        true,
-        L"local-session",
-        snapshot,
-        error_message);
-}
-
-bool TryReadLatestCodexArchivedSessionQuotaSnapshot(const std::wstring& codex_home_path, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
-{
-    return TryReadLatestQuotaFromJsonlDirectory(
-        std::filesystem::path(codex_home_path) / L"archived_sessions",
-        false,
-        L"local-archived-session",
-        snapshot,
-        error_message);
+    return CodexSessionIndex{}.Read(home, snapshot, error, false);
 }
 
 bool ParseCodexQuotaSnapshotFromLogEntry(const std::string& log_entry, long long source_timestamp_unix, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
@@ -462,7 +485,7 @@ bool ParseCodexQuotaSnapshotFromLogEntry(const std::string& log_entry, long long
     *snapshot = CodexQuotaSnapshot{};
 
     std::wstring parse_error;
-    if (ParseSessionQuotaSnapshot(log_entry, source_timestamp_unix, snapshot, &parse_error))
+    if (JsonUtils::IsValidObject(log_entry) && ParseSessionQuotaSnapshot(log_entry, source_timestamp_unix, snapshot, &parse_error))
     {
         return true;
     }
@@ -474,38 +497,9 @@ bool ParseCodexQuotaSnapshotFromLogEntry(const std::string& log_entry, long long
     return false;
 }
 
-bool TryReadLocalCodexQuotaSnapshot(const std::wstring& codex_home_path, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
+bool TryReadLocalCodexQuotaSnapshot(const std::wstring& home, CodexQuotaSnapshot* snapshot, std::wstring* error)
 {
-    if (snapshot == nullptr)
-    {
-        if (error_message != nullptr)
-        {
-            *error_message = L"The Codex quota output pointer is null.";
-        }
-        return false;
-    }
-
-    std::wstring local_file_error;
-    if (!codex_home_path.empty() && TryReadLatestCodexSessionQuotaSnapshot(codex_home_path, snapshot, &local_file_error))
-    {
-        return true;
-    }
-
-    if (!codex_home_path.empty() && TryReadLatestCodexArchivedSessionQuotaSnapshot(codex_home_path, snapshot, &local_file_error))
-    {
-        return true;
-    }
-
-    if (error_message != nullptr)
-    {
-        *error_message = local_file_error.empty() ? L"No Codex session quota snapshot is available." : local_file_error;
-    }
-    return false;
-}
-
-bool TryReadLatestCodexQuotaSnapshot(const std::wstring& codex_home_path, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
-{
-    return TryReadCodexQuotaSnapshotForMode(L"auto", codex_home_path, snapshot, error_message);
+    return CodexSessionIndex{}.Read(home, snapshot, error);
 }
 
 bool TryReadCodexQuotaSnapshotForMode(const std::wstring& mode, const std::wstring& codex_home_path, CodexQuotaSnapshot* snapshot, std::wstring* error_message)
@@ -547,17 +541,11 @@ bool TryReadCodexQuotaSnapshotForMode(const std::wstring& mode, const std::wstri
             break;
         }
         case CodexQuotaReadSource::LocalSession:
-            if (!codex_home_path.empty())
-            {
-                success = TryReadLatestCodexSessionQuotaSnapshot(codex_home_path, snapshot, &source_error);
-            }
+            success = TryReadLocalCodexQuotaSnapshot(codex_home_path, snapshot, &source_error);
             break;
         case CodexQuotaReadSource::LocalArchivedSession:
-            if (!codex_home_path.empty())
-            {
-                success = TryReadLatestCodexArchivedSessionQuotaSnapshot(codex_home_path, snapshot, &source_error);
-            }
-            break;
+            // The local reader already compared both directories.
+            continue;
         }
 
         if (success)

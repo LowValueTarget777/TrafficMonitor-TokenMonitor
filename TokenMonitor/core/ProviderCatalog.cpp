@@ -24,6 +24,10 @@ std::vector<ProviderDefinition> BuildSupportedProviders()
     deepseek.supports_refresh_interval = true;
     deepseek.supported_item_ids = {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId};
     deepseek.settings_fields = {L"api_key_encrypted", L"currency_preference", L"refresh_seconds"};
+    deepseek.layout = {{ProviderConnectionField::ApiKey, ProviderConnectionField::RefreshSeconds,
+        ProviderConnectionField::CurrencyPreference}, {ProviderDisplayItem::Balance, ProviderDisplayItem::TodaySpend}};
+    deepseek.min_refresh_seconds = 5;
+    deepseek.default_refresh_seconds = kDefaultDeepSeekRefreshSeconds;
     deepseek.factory = CreateDeepSeekProviderAdapter;
 
     ProviderDefinition codex;
@@ -32,7 +36,12 @@ std::vector<ProviderDefinition> BuildSupportedProviders()
     codex.taskbar_prefix = L"CX";
     codex.supports_codex_quotas = true;
     codex.supported_item_ids = {kCodexFiveHourItemId, kCodexWeeklyItemId};
-    codex.settings_fields = {L"source_mode", L"refresh_seconds"};
+    codex.settings_fields = {L"source_mode", L"refresh_seconds", L"cli_path"};
+    codex.layout = {{ProviderConnectionField::CodexSourceMode, ProviderConnectionField::CodexRefreshSeconds,
+        ProviderConnectionField::CodexCliPath}, {ProviderDisplayItem::CodexFiveHour, ProviderDisplayItem::CodexWeekly}};
+    codex.supports_refresh_interval = true;
+    codex.min_refresh_seconds = 60;
+    codex.default_refresh_seconds = kDefaultCodexRefreshSeconds;
     codex.factory = CreateCodexProviderAdapter;
     codex.refresh_seconds_resolver = ResolveCodexProviderRefreshSeconds;
 
@@ -45,6 +54,10 @@ std::vector<ProviderDefinition> BuildSupportedProviders()
     opencode.supports_refresh_interval = true;
     opencode.supported_item_ids = {kOpenCodeFiveHourItemId, kOpenCodeWeeklyItemId, kOpenCodeMonthlyItemId};
     opencode.settings_fields = {L"api_key_encrypted", L"refresh_seconds"};
+    opencode.layout = {{ProviderConnectionField::ApiKey, ProviderConnectionField::RefreshSeconds},
+        {ProviderDisplayItem::OpenCodeFiveHour, ProviderDisplayItem::OpenCodeWeekly, ProviderDisplayItem::OpenCodeMonthly}};
+    opencode.min_refresh_seconds = 60;
+    opencode.default_refresh_seconds = kDefaultOpenCodeRefreshSeconds;
     opencode.factory = CreateOpenCodeProviderAdapter;
     opencode.refresh_seconds_resolver = ResolveOpenCodeProviderRefreshSeconds;
     return {deepseek, codex, opencode};
@@ -126,6 +139,8 @@ ProviderDialogSections GetProviderDialogSections(const std::wstring& provider_id
 
 bool HasAnyEnabledProviderItem(const ProviderDefinition& definition, const ProviderSettingsEntry& settings)
 {
+    if (definition.id == kCodexProviderId && settings.source_mode == kCodexSourceModeOff)
+        return false;
     for (const std::wstring& item_id : definition.supported_item_ids)
     {
         if (settings.IsItemEnabled(item_id))
@@ -142,5 +157,5 @@ int ResolveProviderRefreshSeconds(const ProviderDefinition& definition, const Pr
     {
         return definition.refresh_seconds_resolver(settings);
     }
-    return (std::max)(1, settings.refresh_seconds);
+    return std::clamp(settings.refresh_seconds, definition.min_refresh_seconds, 3600);
 }

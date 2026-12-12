@@ -6,7 +6,7 @@
 
 struct ProviderSettingsEntry;
 
-ProviderPollResult ParseOpenCodeUsageResponse(const std::string& response_body);
+ProviderPollResult ParseOpenCodeUsageResponse(const std::string& response_body, long long now_unix = 0);
 
 class OpenCodeProvider : public IProviderAdapter
 {

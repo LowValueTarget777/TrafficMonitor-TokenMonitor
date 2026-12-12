@@ -4,6 +4,11 @@
 #include "ProviderDialogLayout.h"
 #include "core/ProviderCatalog.h"
 
+#include "core/ProviderMonitorService.h"
+#include "util/SecurityUtils.h"
+#include "util/TimeUtils.h"
+#include "util/CodexAppServerClient.h"
+#include <commdlg.h>
 #include <algorithm>
 #include <array>
 
@@ -50,10 +55,16 @@ struct DisplayBinding
 struct DialogState
 {
     OptionsDialogData* data = nullptr;
+    ProviderMonitorService* service = nullptr;
+    std::future<ProviderPollResult> probe;
+    std::wstring probe_provider;
+    std::wstring last_status;
+    std::map<std::wstring, ULONGLONG> next_action;
     std::wstring active_provider = kDeepSeekProviderId;
 };
 
-constexpr std::array<ConnectionBinding, 5> kConnectionBindings = {{
+constexpr std::array<ConnectionBinding, 6> kConnectionBindings = {{
+    {ProviderConnectionField::CodexCliPath, IDC_STATIC_CLI_PATH, IDC_EDIT_CLI_PATH, 14},
     {ProviderConnectionField::ApiKey, IDC_STATIC_API_KEY, IDC_EDIT_API_KEY, 14},
     {ProviderConnectionField::RefreshSeconds, IDC_STATIC_REFRESH_SECONDS, IDC_EDIT_REFRESH_SECONDS, 14},
     {ProviderConnectionField::CurrencyPreference, IDC_STATIC_CURRENCY, IDC_COMBO_CURRENCY, 80},
@@ -121,6 +132,7 @@ int SourceModeIndex(const std::wstring& mode)
 void SetDraftControls(HWND dialog, const OptionsDialogProviderDraft& draft)
 {
     SetDlgItemTextW(dialog, IDC_EDIT_API_KEY, draft.api_key_plaintext.c_str());
+    SetDlgItemTextW(dialog, IDC_EDIT_CLI_PATH, draft.cli_path.c_str());
     SetInteger(dialog, IDC_EDIT_REFRESH_SECONDS, draft.refresh_seconds);
     SetInteger(dialog, IDC_EDIT_CODEX_REFRESH_SECONDS, draft.refresh_seconds);
 
@@ -145,24 +157,19 @@ void SaveControlsToDraft(HWND dialog, OptionsDialogData* data, const std::wstrin
         return;
     }
     OptionsDialogProviderDraft& draft = data->EnsureProviderDraft(provider_id);
+    if (!draft.api_key_plaintext.empty())
+        SecureZeroMemory(draft.api_key_plaintext.data(), draft.api_key_plaintext.size() * sizeof(wchar_t));
     draft.api_key_plaintext = GetControlText(dialog, IDC_EDIT_API_KEY);
+    draft.cli_path = GetControlText(dialog, IDC_EDIT_CLI_PATH);
     draft.currency_preference = SendDlgItemMessageW(dialog, IDC_COMBO_CURRENCY, CB_GETCURSEL, 0, 0) == 1 ? L"USD" : L"CNY";
     draft.source_mode = SourceModeFromIndex(SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_GETCURSEL, 0, 0));
 
     const int refresh_control = provider_id == kCodexProviderId ? IDC_EDIT_CODEX_REFRESH_SECONDS : IDC_EDIT_REFRESH_SECONDS;
-    int refresh_seconds = _wtoi(GetControlText(dialog, refresh_control).c_str());
-    if (provider_id == kCodexProviderId)
-    {
-        draft.refresh_seconds = refresh_seconds < 60 ? kDefaultCodexRefreshSeconds : std::clamp(refresh_seconds, 60, 3600);
-    }
-    else if (provider_id == kOpenCodeProviderId)
-    {
-        draft.refresh_seconds = refresh_seconds < 60 ? kDefaultOpenCodeRefreshSeconds : std::clamp(refresh_seconds, 60, 3600);
-    }
-    else
-    {
-        draft.refresh_seconds = refresh_seconds < 5 ? kDefaultDeepSeekRefreshSeconds : std::clamp(refresh_seconds, 5, 3600);
-    }
+    const int refresh_seconds = _wtoi(GetControlText(dialog, refresh_control).c_str());
+    const auto* definition = FindProviderDefinition(provider_id);
+    if (definition)
+        draft.refresh_seconds = refresh_seconds < definition->min_refresh_seconds
+            ? definition->default_refresh_seconds : (std::min)(refresh_seconds, 3600);
 
     draft.SetItemEnabled(kDeepSeekBalanceItemId, IsDlgButtonChecked(dialog, IDC_CHECK_BALANCE) == BST_CHECKED);
     draft.SetItemEnabled(kDeepSeekTodaySpendItemId, IsDlgButtonChecked(dialog, IDC_CHECK_TODAY_SPEND) == BST_CHECKED);
@@ -247,6 +254,10 @@ void ApplyLayout(HWND dialog)
         SetBounds(dialog, binding.control_id, 0, 0, 0, 0, false);
     }
     ShowWindow(GetDlgItem(dialog, IDC_STATIC_PROVIDER_HINT), SW_HIDE);
+    ShowWindow(GetDlgItem(dialog, IDC_BUTTON_BROWSE), SW_HIDE);
+    SetDlgItemTextW(dialog, IDC_BUTTON_TEST, L"\u6d4b\u8bd5\u8fde\u63a5");
+    SetDlgItemTextW(dialog, IDC_BUTTON_REFRESH, L"\u7acb\u5373\u5237\u65b0");
+    SetDlgItemTextW(dialog, IDC_BUTTON_BROWSE, L"\u6d4f\u89c8");
 
     SetWindowTextW(dialog, L"TokenMonitor \u8BBE\u7F6E");
     SetDlgItemTextW(dialog, IDC_STATIC_PROVIDER, L"AI \u63D0\u4F9B\u5546");
@@ -270,7 +281,10 @@ void ApplyLayout(HWND dialog)
         const int label_y = kConnectionSectionYDlu + kFieldBlockOffsetYDlu + placement.row * kFieldRowStepDlu;
         SetDlgItemTextW(dialog, binding->label_id, GetConnectionFieldLabel(placement.field, provider.api_key_label).c_str());
         SetBounds(dialog, binding->label_id, x, label_y, width, 8, true);
-        SetBounds(dialog, binding->input_id, x, label_y + kFieldControlOffsetYDlu, width, binding->input_height_dlu, true);
+        const bool path = placement.field == ProviderConnectionField::CodexCliPath;
+        SetBounds(dialog, binding->input_id, x, label_y + kFieldControlOffsetYDlu, path ? width - 42 : width, binding->input_height_dlu, true);
+        if (path)
+            SetBounds(dialog, IDC_BUTTON_BROWSE, x + width - 38, label_y + kFieldControlOffsetYDlu, 38, 14, true);
     }
 
     const int connection_rows = (std::max)(1, CountConnectionRows(layout));
@@ -291,7 +305,12 @@ void ApplyLayout(HWND dialog)
         SetBounds(dialog, binding->control_id, x, y, kHalfWidthDlu, 10, true);
     }
 
-    const int buttons_y = display_y + kDisplayRowOffsetYDlu + (std::max)(1, CountDisplayRows(layout)) * kDisplayRowStepDlu + kButtonGapYDlu;
+    const int status_y = display_y + kDisplayRowOffsetYDlu + (std::max)(1, CountDisplayRows(layout)) * kDisplayRowStepDlu;
+    SetBounds(dialog, IDC_STATIC_STATUS, kMarginXDlu, status_y, kSectionWidthDlu, 36, true);
+    SetBounds(dialog, IDC_STATIC_TEST_RESULT, kMarginXDlu, status_y + 38, kSectionWidthDlu, 26, true);
+    const int buttons_y = status_y + 64 + kButtonGapYDlu;
+    SetBounds(dialog, IDC_BUTTON_TEST, 10, buttons_y, 54, kButtonHeightDlu, true);
+    SetBounds(dialog, IDC_BUTTON_REFRESH, 68, buttons_y, 54, kButtonHeightDlu, true);
     SetBounds(dialog, IDOK, kOkButtonXDlu, buttons_y, kButtonWidthDlu, kButtonHeightDlu, true);
     SetBounds(dialog, IDCANCEL, kCancelButtonXDlu, buttons_y, kButtonWidthDlu, kButtonHeightDlu, true);
 
@@ -331,24 +350,151 @@ void InitializeDialog(HWND dialog, OptionsDialogData* data)
     ApplyLayout(dialog);
 }
 
+std::wstring SourceLabel(const std::wstring& name)
+{
+    if (name == L"rpc") return L"Codex CLI";
+    if (name == L"local-session") return L"\u672c\u5730\u4f1a\u8bdd";
+    if (name == L"local-archived-session") return L"\u5f52\u6863\u4f1a\u8bdd";
+    return name.empty() ? L"--" : name;
+}
+
+void UpdateStatus(HWND dialog, DialogState& state)
+{
+    const auto* definition = SelectedProvider(dialog);
+    const auto config = state.service->GetConfiguration();
+    const auto* saved = config.settings.FindProviderSettingsEntry(definition->id);
+    const bool active = saved && HasAnyEnabledProviderItem(*definition, *saved);
+    const bool codex = definition->id == kCodexProviderId;
+    const auto mode = SourceModeFromIndex(SendDlgItemMessageW(dialog, IDC_COMBO_CODEX_SOURCE_MODE, CB_GETCURSEL, 0, 0));
+    EnableWindow(GetDlgItem(dialog, IDC_BUTTON_BROWSE), codex && mode == kCodexSourceModeAuto);
+    EnableWindow(GetDlgItem(dialog, IDC_EDIT_CLI_PATH), codex && mode == kCodexSourceModeAuto);
+
+    const auto snapshot = state.service->GetSnapshot();
+    const auto* current = FindProviderRuntimeSnapshot(snapshot, definition->id);
+    std::wstring text = active ? L"\u6b63\u5728\u7b49\u5f85\u9996\u6b21\u5237\u65b0" : L"\u5f53\u524d\u914d\u7f6e\u672a\u542f\u7528\u6b64\u4f9b\u5e94\u5546";
+    if (active && current)
+    {
+        const auto& result = current->latest_result;
+        text = L"\u6765\u6e90  " + SourceLabel(result.source_name);
+        text += current->refreshing ? L"    \u6b63\u5728\u5237\u65b0" : current->is_stale ? L"    \u8fc7\u671f\u6216\u4e0d\u53ef\u7528" :
+            current->last_request_failed ? L"    \u6b63\u5728\u4f7f\u7528\u7f13\u5b58" : L"    \u5df2\u66f4\u65b0";
+        if (current->last_success_at_unix > 0)
+            text += L"\r\n\u4e0a\u6b21\u6210\u529f  " + FormatLocalTimestampFromUnix(current->last_success_at_unix);
+        if (current->last_request_failed)
+            text += L"\r\n" + current->last_error;
+        else if (current->next_refresh_at_unix > 0)
+            text += L"\r\n\u4e0b\u6b21\u5237\u65b0  " + FormatLocalTimestampFromUnix(current->next_refresh_at_unix);
+    }
+    if (text != state.last_status)
+    {
+        SetDlgItemTextW(dialog, IDC_STATIC_STATUS, text.c_str());
+        state.last_status = text;
+    }
+    if (state.probe.valid() && state.probe.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    {
+        std::wstring message;
+        try
+        {
+            const auto result = state.probe.get();
+            if (!result.success)
+                message = L"\u6d4b\u8bd5\u5931\u8d25  " + result.error_message;
+            else if (!result.source_warning.empty())
+                message = result.source_warning + L"\uff0c\u5df2\u56de\u9000\u5230" + SourceLabel(result.source_name);
+            else
+                message = L"\u6d4b\u8bd5\u6210\u529f  " + SourceLabel(result.source_name);
+        }
+        catch (...)
+        {
+            message = L"\u8fde\u63a5\u6d4b\u8bd5\u5df2\u7ed3\u675f\uff0c\u8bf7\u91cd\u8bd5";
+        }
+        if (state.probe_provider == state.active_provider)
+            SetDlgItemTextW(dialog, IDC_STATIC_TEST_RESULT, message.c_str());
+    }
+    const bool ready = !state.probe.valid() && GetTickCount64() >= state.next_action[definition->id];
+    EnableWindow(GetDlgItem(dialog, IDC_BUTTON_TEST), ready && (!codex || mode != kCodexSourceModeOff));
+    EnableWindow(GetDlgItem(dialog, IDC_BUTTON_REFRESH), ready && active && current && !current->refreshing &&
+        (!codex || (saved && saved->source_mode == mode)));
+}
+
+void ResetTestLabel(HWND dialog, DialogState& state)
+{
+    state.probe_provider.clear();
+    SetDlgItemTextW(dialog, IDC_STATIC_TEST_RESULT, L"\u6d4b\u8bd5\u4f7f\u7528\u5f53\u524d\u586b\u5199\u7684\u53c2\u6570\u3002\u7acb\u5373\u5237\u65b0\u4f7f\u7528\u5df2\u4fdd\u5b58\u7684\u8bbe\u7f6e\u3002");
+}
+
 INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM w_param, LPARAM l_param)
 {
     if (message == WM_INITDIALOG)
     {
-        auto* data = reinterpret_cast<OptionsDialogData*>(l_param);
-        auto* state = new DialogState{};
-        state->data = data;
-        if (data != nullptr)
-        {
-            state->active_provider = ResolveOptionsProviderId(data->selected_provider);
-            InitializeDialog(dialog, data);
-        }
-        SetWindowLongPtrW(dialog, DWLP_USER, reinterpret_cast<LONG_PTR>(state));
+        auto* state = reinterpret_cast<DialogState*>(l_param);
+        auto* data = state->data;
+        state->active_provider = ResolveOptionsProviderId(data->selected_provider);
+        InitializeDialog(dialog, data);
+        SetWindowLongPtrW(dialog, DWLP_USER, l_param);
+        ResetTestLabel(dialog, *state);
+        UpdateStatus(dialog, *state);
+        SetTimer(dialog, 1, 400, nullptr);
+        return TRUE;
+    }
+    auto* state = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (!state)
+        return FALSE;
+    if (message == WM_TIMER && w_param == 1)
+    {
+        UpdateStatus(dialog, *state);
         return TRUE;
     }
     if (message == WM_COMMAND)
     {
-        auto* state = reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+        if (LOWORD(w_param) == IDC_BUTTON_BROWSE)
+        {
+            wchar_t path[32768]{};
+            OPENFILENAMEW picker{sizeof(picker)};
+            picker.hwndOwner = dialog;
+            picker.lpstrFilter = L"Codex CLI (codex.exe)\0codex.exe\0\0";
+            picker.lpstrFile = path;
+            picker.nMaxFile = _countof(path);
+            picker.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST;
+            if (GetOpenFileNameW(&picker))
+                SetDlgItemTextW(dialog, IDC_EDIT_CLI_PATH, path);
+            return TRUE;
+        }
+        if (LOWORD(w_param) == IDC_BUTTON_REFRESH || LOWORD(w_param) == IDC_BUTTON_TEST)
+        {
+            if (!IsWindowEnabled(GetDlgItem(dialog, LOWORD(w_param))))
+                return TRUE;
+            state->next_action[state->active_provider] = GetTickCount64() + 15000;
+        }
+        if (LOWORD(w_param) == IDC_BUTTON_REFRESH)
+        {
+            UpdateStatus(dialog, *state);
+            state->service->RequestImmediateRefresh(state->active_provider);
+            SetDlgItemTextW(dialog, IDC_STATIC_TEST_RESULT, L"\u5df2\u8bf7\u6c42\u5237\u65b0\u5f53\u524d\u4f9b\u5e94\u5546");
+            return TRUE;
+        }
+        if (LOWORD(w_param) == IDC_BUTTON_TEST && !state->probe.valid())
+        {
+            SaveControlsToDraft(dialog, state->data, state->active_provider);
+            const auto* draft = state->data->FindProviderDraft(state->active_provider);
+            ProviderSettingsEntry settings;
+            std::wstring error;
+            if (!BuildDraftSettings(*draft, &settings, &error))
+            {
+                SetDlgItemTextW(dialog, IDC_STATIC_TEST_RESULT, error.c_str());
+                return TRUE;
+            }
+            state->probe_provider = state->active_provider;
+            state->probe = state->service->TestConnection(std::move(settings));
+            SetDlgItemTextW(dialog, IDC_STATIC_TEST_RESULT, L"\u6b63\u5728\u6d4b\u8bd5\u8fde\u63a5\u2026");
+            UpdateStatus(dialog, *state);
+            return TRUE;
+        }
+        if (HIWORD(w_param) == EN_CHANGE || (HIWORD(w_param) == CBN_SELCHANGE && LOWORD(w_param) != IDC_COMBO_PROVIDER))
+        {
+            ResetTestLabel(dialog, *state);
+            if (LOWORD(w_param) == IDC_COMBO_CODEX_SOURCE_MODE)
+                UpdateStatus(dialog, *state);
+        }
         if (LOWORD(w_param) == IDOK)
         {
             if (state != nullptr && state->data != nullptr)
@@ -370,12 +516,14 @@ INT_PTR CALLBACK DialogProc(HWND dialog, UINT message, WPARAM w_param, LPARAM l_
             state->active_provider = SelectedProvider(dialog)->id;
             SetDraftControls(dialog, state->data->SelectProviderDraft(state->active_provider));
             ApplyLayout(dialog);
+            ResetTestLabel(dialog, *state);
+            UpdateStatus(dialog, *state);
             return TRUE;
         }
     }
     if (message == WM_NCDESTROY)
     {
-        delete reinterpret_cast<DialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+        KillTimer(dialog, 1);
         SetWindowLongPtrW(dialog, DWLP_USER, 0);
     }
     return FALSE;
@@ -388,12 +536,40 @@ std::wstring ResolveOptionsProviderId(const std::wstring& provider_id)
     return provider == nullptr ? GetDefaultProviderDefinition().id : provider->id;
 }
 
-bool ShowPluginOptionsDialog(HWND parent_window, HINSTANCE instance_handle, OptionsDialogData* data)
+bool BuildDraftSettings(const OptionsDialogProviderDraft& draft, ProviderSettingsEntry* entry, std::wstring* error)
+{
+    const auto* definition = FindProviderDefinition(draft.provider_id);
+    if (!definition || !entry)
+        return false;
+    entry->id = draft.provider_id;
+    entry->refresh_seconds = draft.refresh_seconds;
+    entry->currency_preference = draft.currency_preference;
+    entry->source_mode = draft.source_mode;
+    entry->cli_path = draft.cli_path;
+    entry->enabled_item_ids = draft.enabled_item_ids;
+    if (definition->requires_api_key)
+    {
+        if (ShouldPreserveEncryptedApiKey(draft))
+            entry->api_key_encrypted = draft.original_api_key_encrypted;
+        else if (!EncryptStringForCurrentUser(draft.api_key_plaintext, &entry->api_key_encrypted, nullptr))
+        {
+            if (error) *error = L"\u65e0\u6cd5\u52a0\u5bc6 API Key\uff0c\u8bf7\u68c0\u67e5 Windows \u7528\u6237\u6743\u9650";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool ShowPluginOptionsDialog(HWND parent_window, HINSTANCE instance_handle, OptionsDialogData* data,
+    ProviderMonitorService& service)
 {
     if (data == nullptr || instance_handle == nullptr)
     {
         return false;
     }
+    DialogState state;
+    state.data = data;
+    state.service = &service;
     return DialogBoxParamW(instance_handle, MAKEINTRESOURCEW(IDD_OPTIONS_DIALOG), parent_window, DialogProc,
-        reinterpret_cast<LPARAM>(data)) == IDOK;
+        reinterpret_cast<LPARAM>(&state)) == IDOK;
 }

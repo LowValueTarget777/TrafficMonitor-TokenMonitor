@@ -44,6 +44,7 @@ void TestSchemaV2RoundTrip()
     codex.SetItemEnabled(kCodexWeeklyItemId, true);
 
     PersistedProviderState& state = configuration.persisted_state.provider_states[L"deepseek"];
+    state.currency = L"USD";
     state.last_day_key = L"2026-07-14";
     state.opening_balance = 100.0;
     state.last_balance_snapshot = 97.5;
@@ -64,6 +65,7 @@ void TestSchemaV2RoundTrip()
     AssertConfigurationPresentation(json.find("month_spend") == std::string::npos, "retired month item must not be saved");
 
     const LoadedConfiguration loaded = LoadConfiguration(path.wstring(), &error);
+    AssertConfigurationPresentation(loaded.persisted_state.provider_states.at(L"deepseek").currency == L"USD", "state currency should round trip");
     const ProviderSettingsEntry* loaded_deepseek = loaded.settings.FindProviderSettingsEntry(L"deepseek");
     const ProviderSettingsEntry* loaded_codex = loaded.settings.FindProviderSettingsEntry(L"codex");
     AssertConfigurationPresentation(loaded.settings.selected_provider == L"codex", "selected provider should round trip");
@@ -313,6 +315,18 @@ void TestStableTrafficMonitorItemMetadata()
     AssertConfigurationPresentation(std::wstring(kCodexFiveHourItemLabel) == L"CX5", "CX5 taskbar label mismatch");
     AssertConfigurationPresentation(std::wstring(kCodexWeeklyItemLabel) == L"CX\u5468", "weekly taskbar label mismatch");
 }
+
+void TestPersistenceWarningPresentation()
+{
+    RuntimeSnapshot snapshot;
+    snapshot.persistence_error = L"disk full\nretry later";
+    const auto presentation = BuildPluginPresentation(snapshot, PluginSettings{});
+    AssertConfigurationPresentation(presentation.tooltip.find(L"disk full retry later") != std::wstring::npos,
+        "persistence warning must appear even with no active providers and must sanitize line breaks");
+    snapshot.persistence_error.clear();
+    AssertConfigurationPresentation(BuildPluginPresentation(snapshot, PluginSettings{}).tooltip.find(L"disk full") == std::wstring::npos,
+        "recovered persistence must not show an old warning");
+}
 }
 
 void RunConfigurationPresentationTests()
@@ -326,4 +340,5 @@ void RunConfigurationPresentationTests()
     TestProviderDraftSwitchingPreservesBothPages();
     TestItemEnablingAndCodexFormatting();
     TestStableTrafficMonitorItemMetadata();
+    TestPersistenceWarningPresentation();
 }

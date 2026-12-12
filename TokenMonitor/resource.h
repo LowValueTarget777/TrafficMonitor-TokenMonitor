@@ -29,3 +29,11 @@
 #define IDC_STATIC_CONNECTION_SECTION       1108
 #define IDC_STATIC_DISPLAY_SECTION          1109
 #define IDC_STATIC_PROVIDER_HINT            1110
+
+#define IDC_STATIC_CLI_PATH                 1111
+#define IDC_EDIT_CLI_PATH                   1112
+#define IDC_BUTTON_TEST                     1113
+#define IDC_BUTTON_REFRESH                  1114
+#define IDC_STATIC_STATUS                   1115
+#define IDC_STATIC_TEST_RESULT              1116
+#define IDC_BUTTON_BROWSE                   1117

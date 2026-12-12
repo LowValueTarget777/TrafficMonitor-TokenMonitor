@@ -3,6 +3,7 @@ param(
     [string]$Mode = 'Auto',
     [ValidateRange(60, 3600)]
     [int]$RefreshSeconds = 120,
+    [string]$CliPath = '',
     [switch]$LocalWorker
 )
 
@@ -45,7 +46,7 @@ function Convert-QuotaWindow {
     if ($resetUnix -gt 0 -and $resetUnix -le $nowUnix) { return [pscustomobject]$result }
 
     $boundedUsed = [math]::Min(100.0, [math]::Max(0.0, $usedValueRaw))
-    $usedValue = [int][math]::Round($boundedUsed)
+    $usedValue = [int][math]::Round($boundedUsed, [MidpointRounding]::AwayFromZero)
     $result.Availability = 'Available'
     $result.Remaining = 100 - $usedValue
     if ($resetUnix -gt 0) {
@@ -56,8 +57,22 @@ function Convert-QuotaWindow {
 }
 
 function Convert-RateLimits {
-    param($RateLimits, [string]$Source, [long]$TimestampUnix)
+    param($RateLimits, [string]$Source, [long]$TimestampUnix, [switch]$ExplicitCodex)
 
+    if ($TimestampUnix -le 0 -or $TimestampUnix -gt ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 60)) { return $null }
+    $empty = $false
+    foreach ($name in @('limitId', 'limit_id')) {
+        $id = Get-PropertyValue $RateLimits @($name)
+        if ($null -ne $id -and $id -cne 'codex') {
+            if (-not $ExplicitCodex) { return $null }
+            $RateLimits = $null
+            break
+        }
+    }
+    if ($null -ne $RateLimits) {
+        $empty = $null -ne $RateLimits.PSObject.Properties['primary'] -and $null -eq $RateLimits.primary -and
+            $null -ne $RateLimits.PSObject.Properties['secondary'] -and $null -eq $RateLimits.secondary
+    }
     $fiveHour = [pscustomobject]@{ Availability = 'NotProvided'; Remaining = $null; ResetAt = $null }
     $weekly = [pscustomobject]@{ Availability = 'NotProvided'; Remaining = $null; ResetAt = $null }
     $recognizedWindow = $false
@@ -70,7 +85,7 @@ function Convert-RateLimits {
         if ($converted.Duration -eq 10080) { $weekly = $converted; $recognizedWindow = $recognizedWindow -or $converted.Recognized }
     }
 
-    if (-not $recognizedWindow) { return $null }
+    if (-not $recognizedWindow -and -not $empty -and -not $ExplicitCodex) { return $null }
     return [pscustomobject]@{
         Source = $Source
         TimestampUnix = $TimestampUnix
@@ -103,10 +118,10 @@ function Wait-RpcResponse {
 }
 
 function Read-AppServerSnapshot {
-    param([System.Management.Automation.CommandInfo]$CodexCommand)
+    param([string]$CodexCommand)
 
     $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-    $startInfo.FileName = $CodexCommand.Source
+    $startInfo.FileName = $CodexCommand
     $startInfo.Arguments = 'app-server --stdio'
     $startInfo.UseShellExecute = $false
     $startInfo.CreateNoWindow = $true
@@ -123,6 +138,7 @@ function Read-AppServerSnapshot {
             $script:AppServerStatus = 'start-failed'
             return $null
         }
+        $process.BeginErrorReadLine()
         $deadline = [datetime]::UtcNow.AddSeconds(8)
         $process.StandardInput.WriteLine('{"id":"initialize_1","method":"initialize","params":{"clientInfo":{"name":"TokenMonitorDiagnostic","version":"1.0"}}}')
         $process.StandardInput.Flush()
@@ -153,9 +169,10 @@ function Read-AppServerSnapshot {
         $result = Get-PropertyValue $response @('result')
         $rateLimits = $null
         $byId = Get-PropertyValue $result @('rateLimitsByLimitId')
-        if ($null -ne $byId) { $rateLimits = Get-PropertyValue $byId @('codex') }
-        if ($null -eq $rateLimits) { $rateLimits = Get-PropertyValue $result @('rateLimits', 'rate_limits') }
-        $snapshot = Convert-RateLimits $rateLimits 'app-server' ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds())
+        $explicit = $null -ne $byId -and $null -ne $byId.PSObject.Properties['codex']
+        if ($explicit) { $rateLimits = Get-PropertyValue $byId @('codex') }
+        else { $rateLimits = Get-PropertyValue $result @('rateLimits', 'rate_limits') }
+        $snapshot = Convert-RateLimits $rateLimits 'app-server' ([DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) -ExplicitCodex:$explicit
         if ($null -eq $snapshot) {
             $script:AppServerStatus = 'no-recognized-windows'
             return $null
@@ -183,7 +200,7 @@ function Read-LatestSnapshotFromFiles {
     param([object[]]$Files, [string]$Source)
 
     $latest = $null
-    foreach ($file in ($Files | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 20)) {
+    foreach ($file in ($Files | Sort-Object LastWriteTimeUtc -Descending)) {
         if ([datetime]::UtcNow -ge $script:LocalScanDeadline) { return $latest }
         try {
             $stream = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
@@ -198,6 +215,7 @@ function Read-LatestSnapshotFromFiles {
             for ($index = $lines.Count - 1; $index -ge 0; $index--) {
                 if ([datetime]::UtcNow -ge $script:LocalScanDeadline) { return $latest }
                 $line = $lines[$index]
+                if (-not $line.Contains('"rate_limits"')) { continue }
                 try { $event = $line | ConvertFrom-Json -ErrorAction Stop } catch { continue }
                 $payload = Get-PropertyValue $event @('payload')
                 if ([string](Get-PropertyValue $payload @('type')) -ne 'token_count') { continue }
@@ -226,13 +244,16 @@ function Read-LocalSnapshot {
         @(Get-ChildItem -LiteralPath $sessionsDirectory -Filter '*.jsonl' -File -Recurse -ErrorAction SilentlyContinue)
     } else { @() }
     $snapshot = Read-LatestSnapshotFromFiles $activeFiles 'local-session'
-    if ($null -ne $snapshot) { return $snapshot }
 
     $archivedDirectory = Join-Path $codexHome 'archived_sessions'
     $archivedFiles = if (Test-Path -LiteralPath $archivedDirectory -ErrorAction SilentlyContinue) {
-        @(Get-ChildItem -LiteralPath $archivedDirectory -Filter '*.jsonl' -File -ErrorAction SilentlyContinue)
+        @(Get-ChildItem -LiteralPath $archivedDirectory -Filter '*.jsonl' -File -Recurse -ErrorAction SilentlyContinue)
     } else { @() }
-    return Read-LatestSnapshotFromFiles $archivedFiles 'local-archived-session'
+    $archived = Read-LatestSnapshotFromFiles $archivedFiles 'local-archived-session'
+    if ($null -ne $archived -and ($null -eq $snapshot -or $archived.TimestampUnix -gt $snapshot.TimestampUnix)) {
+        return $archived
+    }
+    return $snapshot
 }
 
 function Read-LocalSnapshotWithTimeout {
@@ -306,12 +327,44 @@ if ($LocalWorker) {
     catch { exit 3 }
 }
 
-$codexCommand = Get-Command codex.exe -ErrorAction SilentlyContinue
-if ($null -eq $codexCommand) { $codexCommand = Get-Command codex -ErrorAction SilentlyContinue }
+function Resolve-CodexExecutable {
+    if ($CliPath) {
+        if ($CliPath -match '^[A-Za-z]:[\\/](.*[\\/])?codex\.exe$' -and (Test-Path -LiteralPath $CliPath -PathType Leaf)) {
+            return $CliPath
+        }
+        return $null
+    }
+    $roots = @()
+    foreach ($dir in ($env:PATH -split ';')) {
+        $dir = $dir.Trim('"')
+        if ($dir -notmatch '^[A-Za-z]:[\\/]') { continue }
+        if ([IO.File]::Exists("$dir\codex.exe")) { return "$dir\codex.exe" }
+        if ([IO.File]::Exists("$dir\codex.cmd")) { $roots += $dir }
+    }
+    foreach ($bin in @('.local\bin', '.codex\bin')) {
+        $candidate = "$env:USERPROFILE\$bin\codex.exe"
+        if ([IO.File]::Exists($candidate)) { return $candidate }
+    }
+    $arm = $env:PROCESSOR_ARCHITECTURE -eq 'ARM64' -or $env:PROCESSOR_ARCHITEW6432 -eq 'ARM64'
+    $arch = if ($arm) { 'arm64' } else { 'x64' }
+    $triplet = if ($arm) { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+    $roots += "$env:APPDATA\npm"
+    foreach ($dir in $roots) {
+        foreach ($pkg in @("codex\node_modules\@openai\codex-win32-$arch", "codex-win32-$arch", 'codex')) {
+            foreach ($bin in @('bin', 'codex')) {
+                $candidate = "$dir\node_modules\@openai\$pkg\vendor\$triplet\$bin\codex.exe"
+                if ([IO.File]::Exists($candidate)) { return $candidate }
+            }
+        }
+    }
+    return $null
+}
+
+$codexCommand = Resolve-CodexExecutable
 $version = 'unavailable'
 if ($null -ne $codexCommand) {
     try {
-        $rawVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($codexCommand.Source).FileVersion
+        $rawVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo($codexCommand).FileVersion
         if ([string]$rawVersion -match '[0-9]+(?:\.[0-9]+){1,3}') { $version = $Matches[0] } else { $version = 'available' }
     }
     catch { $version = 'available' }
@@ -343,9 +396,7 @@ if ($null -eq $snapshot) {
 $nowUnix = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 $maxAge = [math]::Max(3 * $RefreshSeconds, 300)
 $age = [math]::Max(0, $nowUnix - $snapshot.TimestampUnix)
-$hasActiveWindow = ($snapshot.FiveHour.Availability -eq 'Available' -and $snapshot.FiveHour.ResetAtUnix -gt $nowUnix) -or
-    ($snapshot.Weekly.Availability -eq 'Available' -and $snapshot.Weekly.ResetAtUnix -gt $nowUnix)
-$fresh = $hasActiveWindow -or $age -le $maxAge
+$fresh = $snapshot.TimestampUnix -gt 0 -and $age -le $maxAge
 Write-Host "Source: $($snapshot.Source)"
 Write-Host "Freshness: $(if ($fresh) { 'current' } else { 'stale' })"
 Write-WindowSummary 'CX5' $snapshot.FiveHour

@@ -1,6 +1,8 @@
 ﻿param(
     [string]$Version = '',
+    [ValidateSet('x64', 'Win32')]
     [string]$Platform = 'x64',
+    [ValidateSet('Release')]
     [string]$Configuration = 'Release'
 )
 
@@ -10,11 +12,10 @@ if ([string]::IsNullOrWhiteSpace($Version)) {
     $Version = Get-ProjectVersion
 }
 
+$Version = & (Join-Path $PSScriptRoot 'validate-release-version.ps1') -Version $Version
 $repoRoot = Get-RepositoryRoot
 $packageName = "TrafficMonitor-TokenMonitor-v$Version-$Platform"
-$artifactRoot = Join-Path $repoRoot 'artifacts'
 $distRoot = Join-Path $repoRoot 'dist'
-$stagingRoot = Join-Path $artifactRoot $packageName
 $zipPath = Join-Path $distRoot "$packageName.zip"
 $hashPath = "$zipPath.sha256"
 
@@ -28,19 +29,17 @@ try {
         throw "Release DLL was not found: $dllPath"
     }
 
-    Remove-Item -LiteralPath $stagingRoot -Recurse -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $zipPath -Force -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $hashPath -Force -ErrorAction SilentlyContinue
-
-    New-Item -ItemType Directory -Path $stagingRoot -Force | Out-Null
+    if ((Get-Item -LiteralPath $dllPath).VersionInfo.FileVersion -ne "$Version.0") {
+        throw 'The compiled DLL version does not match the requested release.'
+    }
     New-Item -ItemType Directory -Path $distRoot -Force | Out-Null
-
-    Copy-Item -LiteralPath $dllPath -Destination (Join-Path $stagingRoot 'TokenMonitor.dll')
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination (Join-Path $stagingRoot 'README.md')
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'LICENSE') -Destination (Join-Path $stagingRoot 'LICENSE')
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'CHANGELOG.md') -Destination (Join-Path $stagingRoot 'CHANGELOG.md')
-
-    Compress-Archive -Path (Join-Path $stagingRoot '*') -DestinationPath $zipPath
+    $packageFiles = @(
+        $dllPath
+        (Join-Path $repoRoot 'README.md')
+        (Join-Path $repoRoot 'LICENSE')
+        (Join-Path $repoRoot 'CHANGELOG.md')
+    )
+    Compress-Archive -LiteralPath $packageFiles -DestinationPath $zipPath -Force
 
     $hash = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
     "$hash  $([System.IO.Path]::GetFileName($zipPath))" | Set-Content -LiteralPath $hashPath -Encoding ascii

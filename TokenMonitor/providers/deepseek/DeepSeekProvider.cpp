@@ -52,11 +52,17 @@ ProviderPollResult ParseDeepSeekBalanceResponse(const std::string& response_body
 {
     ProviderPollResult result;
 
+    if (!JsonUtils::IsValidObject(response_body))
+    {
+        result.error_message = L"DeepSeek \u8fd4\u56de\u7684\u6570\u636e\u683c\u5f0f\u65e0\u6548";
+        return result;
+    }
+
     const std::optional<bool> is_available = JsonUtils::ExtractBool(response_body, "is_available");
     const std::vector<std::string> balance_objects = JsonUtils::ExtractObjectArray(response_body, "balance_infos");
     if (!is_available.has_value() || balance_objects.empty())
     {
-        result.error_message = L"DeepSeek returned an unexpected payload.";
+        result.error_message = L"DeepSeek \u8fd4\u56de\u7684\u6570\u636e\u683c\u5f0f\u65e0\u6548";
         return result;
     }
 
@@ -81,9 +87,9 @@ ProviderPollResult ParseDeepSeekBalanceResponse(const std::string& response_body
     const std::optional<double> total_balance = JsonUtils::ExtractDoubleFromString(selected_object, "total_balance");
     const std::optional<double> granted_balance = JsonUtils::ExtractDoubleFromString(selected_object, "granted_balance");
     const std::optional<double> topped_up_balance = JsonUtils::ExtractDoubleFromString(selected_object, "topped_up_balance");
-    if (!currency.has_value() || !total_balance.has_value() || !granted_balance.has_value() || !topped_up_balance.has_value())
+    if (!currency || (*currency != "CNY" && *currency != "USD") || !total_balance.has_value() || !granted_balance.has_value() || !topped_up_balance.has_value())
     {
-        result.error_message = L"DeepSeek returned incomplete balance fields.";
+        result.error_message = L"DeepSeek \u8fd4\u56de\u7684\u4f59\u989d\u5b57\u6bb5\u7f3a\u5931\u6216\u65e0\u6548";
         return result;
     }
 
@@ -113,17 +119,23 @@ ProviderPollResult DeepSeekProvider::Poll()
     if (!DecryptStringForCurrentUser(api_key_encrypted_, &secrets.api_key, &decrypt_error))
     {
         ProviderPollResult result;
-        result.error_message = decrypt_error.empty() ? L"Failed to decrypt the DeepSeek API key." : decrypt_error;
+        result.error_message = L"DeepSeek \u5bc6\u94a5\u89e3\u5bc6\u5931\u8d25\uff0c\u8bf7\u91cd\u65b0\u586b\u5199";
         return result;
     }
 
     if (secrets.api_key.empty())
     {
         ProviderPollResult result;
-        result.error_message = L"The DeepSeek API key is empty.";
+        result.error_message = L"\u8bf7\u586b\u5199 DeepSeek API Key";
         return result;
     }
 
+    if (secrets.api_key.find_first_of(L"\r\n") != std::wstring::npos)
+    {
+        ProviderPollResult invalid;
+        invalid.error_message = L"API Key \u4e0d\u80fd\u5305\u542b\u6362\u884c\u7b26";
+        return invalid;
+    }
     secrets.headers.emplace_back(L"Accept: application/json");
     secrets.headers.emplace_back(L"Authorization: Bearer " + secrets.api_key);
 
@@ -136,7 +148,7 @@ ProviderPollResult DeepSeekProvider::Poll()
     if (!response.success)
     {
         ProviderPollResult result;
-        result.error_message = response.error_message.empty() ? L"Failed to call the DeepSeek API." : response.error_message;
+        result.error_message = response.error_message.empty() ? L"DeepSeek \u8fde\u63a5\u5931\u8d25" : response.error_message;
         return result;
     }
 
@@ -144,7 +156,11 @@ ProviderPollResult DeepSeekProvider::Poll()
     {
         ProviderPollResult result;
         std::wostringstream message;
-        message << L"DeepSeek returned HTTP " << response.status_code << L".";
+        message << L"DeepSeek \u8bf7\u6c42\u5931\u8d25\uff0cHTTP " << response.status_code;
+        if (response.status_code == 401 || response.status_code == 403)
+            message << L"\uff0c\u8bf7\u68c0\u67e5 API Key \u548c\u6743\u9650";
+        else if (response.status_code == 429)
+            message << L"\uff0c\u8bf7\u964d\u4f4e\u5237\u65b0\u9891\u7387";
         result.error_message = message.str();
         return result;
     }
@@ -158,7 +174,7 @@ std::unique_ptr<IProviderAdapter> CreateDeepSeekProviderAdapter(const ProviderSe
     {
         if (error_message != nullptr)
         {
-            *error_message = L"Please configure a DeepSeek API key first.";
+            *error_message = L"\u8bf7\u5148\u914d\u7f6e DeepSeek API Key";
         }
         return nullptr;
     }

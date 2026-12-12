@@ -12,18 +12,18 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 ```
 
-该命令必须依次完成 Debug x64 tests 与 Release x64 build。
+该命令依次完成版本校验测试、Debug x64 测试、诊断夹具、Release x64 构建和隔离 DLL 加载检查。
 
 4. 运行脱敏 Codex 诊断，确认环境可用或记录明确的环境限制：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\diagnose-codex.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\diagnose-codex.ps1 -Mode Local
 ```
 
 5. 校验准备发布的版本与插件元数据完全一致。参数不包含标签前缀 `v`：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.2.0
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.3.0
 ```
 
 ## 生成发布包
@@ -34,10 +34,10 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-v
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Platform x64
 ```
 
-发布负责人需要显式验证其他版本字符串时，可传入参数；该参数只影响包名，不修改项目版本：
+显式传入的版本必须与插件元数据、资源和编译出的 DLL 一致，否则拒绝打包：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Version 0.0.0-package-check -Platform x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Version 1.3.0 -Platform x64
 ```
 
 输出：
@@ -59,7 +59,7 @@ CHANGELOG.md
 检查命令：
 
 ```powershell
-$zip = '.\dist\TrafficMonitor-TokenMonitor-v0.0.0-package-check-x64.zip'
+$zip = '.\dist\TrafficMonitor-TokenMonitor-v1.3.0-x64.zip'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 [IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip)).Entries.FullName | Sort-Object
 ```
@@ -73,7 +73,8 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 3. 确认插件名为 `TokenMonitor`，作者为 `lowvaluetarget`，插件链接为空，版本与计划发布版本一致。
 4. 验证 DeepSeek 设置、余额和日消耗。
 5. 验证 Codex Auto/Local/Off、动态窗口缺失、`--`、刷新失败缓存和 tooltip 脱敏。
-6. 再次确认 DLL 与 TrafficMonitor 架构均为 x64。
+6. 验证 OpenCode Go 的三个窗口、测试连接、立即刷新及设置切换。
+7. 再次确认 DLL 与 TrafficMonitor 架构均为 x64。
 
 ## GitHub Actions
 
@@ -87,9 +88,9 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 正式发布示例：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.2.0
-git tag -a v1.2.0 -m "Release v1.2.0"
-git push origin v1.2.0
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\validate-release-version.ps1 -Version 1.3.0
+git tag -a v1.3.0 -m "Release v1.3.0"
+git push origin v1.3.0
 ```
 
 创建和推送标签属于明确的发布操作。普通开发、PR 验证和手动打包不得创建 tag 或 GitHub Release。

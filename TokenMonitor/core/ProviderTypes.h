@@ -29,6 +29,17 @@ struct QuotaWindowSnapshot
     long long reset_at_unix = 0;
 };
 
+inline bool ExpireQuotaWindow(QuotaWindowSnapshot& window, long long now_unix)
+{
+    if (window.availability == MetricAvailability::Available &&
+        window.reset_at_unix > 0 && window.reset_at_unix <= now_unix)
+    {
+        window = {};
+        return true;
+    }
+    return false;
+}
+
 struct DailySpendState
 {
     std::wstring day_key;
@@ -40,6 +51,7 @@ struct DailySpendState
 
 struct PersistedProviderState
 {
+    std::wstring currency;
     std::wstring last_day_key;
     double opening_balance = 0.0;
     double last_balance_snapshot = 0.0;
@@ -59,6 +71,7 @@ struct ProviderPollResult
     QuotaWindowSnapshot weekly;
     QuotaWindowSnapshot monthly;
     std::wstring source_name;
+    std::wstring source_warning;
     long long fetched_at_unix = 0;
     std::wstring error_message;
 };
@@ -79,11 +92,14 @@ struct ProviderRuntimeSnapshot
     bool balance_increase_detected = false;
     long long last_success_at_unix = 0;
     std::wstring last_error;
+    long long next_refresh_at_unix = 0;
+    bool refreshing = false;
     DailySpendState daily_spend;
 };
 
 struct RuntimeSnapshot
 {
+    std::wstring persistence_error;
     std::map<std::wstring, ProviderRuntimeSnapshot> providers;
 };
 

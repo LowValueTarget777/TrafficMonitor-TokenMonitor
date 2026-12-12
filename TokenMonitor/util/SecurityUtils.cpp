@@ -7,6 +7,27 @@
 
 #include <vector>
 
+bool EncryptedStringsHaveSamePlaintext(const std::wstring& left, const std::wstring& right)
+{
+    if (left == right)
+    {
+        return true;
+    }
+    std::wstring left_plaintext;
+    std::wstring right_plaintext;
+    const bool equal = DecryptStringForCurrentUser(left, &left_plaintext, nullptr) &&
+        DecryptStringForCurrentUser(right, &right_plaintext, nullptr) && left_plaintext == right_plaintext;
+    if (!left_plaintext.empty())
+    {
+        SecureZeroMemory(left_plaintext.data(), left_plaintext.size() * sizeof(wchar_t));
+    }
+    if (!right_plaintext.empty())
+    {
+        SecureZeroMemory(right_plaintext.data(), right_plaintext.size() * sizeof(wchar_t));
+    }
+    return equal;
+}
+
 namespace
 {
 std::wstring FormatWindowsError(DWORD error_code)
@@ -129,10 +150,11 @@ bool EncryptStringForCurrentUser(const std::wstring& plaintext, std::wstring* en
         return true;
     }
 
-    const std::string utf8_plaintext = WideToUtf8(plaintext);
+    SensitiveNarrowBuffer utf8_plaintext;
+    utf8_plaintext.value = WideToUtf8(plaintext);
     DATA_BLOB input_blob{};
-    input_blob.pbData = reinterpret_cast<BYTE*>(const_cast<char*>(utf8_plaintext.data()));
-    input_blob.cbData = static_cast<DWORD>(utf8_plaintext.size());
+    input_blob.pbData = reinterpret_cast<BYTE*>(utf8_plaintext.value.data());
+    input_blob.cbData = static_cast<DWORD>(utf8_plaintext.value.size());
 
     DATA_BLOB output_blob{};
     if (!CryptProtectData(&input_blob, L"TokenMonitor", nullptr, nullptr, nullptr, 0, &output_blob))

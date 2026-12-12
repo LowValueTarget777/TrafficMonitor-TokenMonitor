@@ -7,7 +7,7 @@
 ## 凭据与本机数据
 
 - DeepSeek API Key 使用 Windows DPAPI 按当前用户加密后保存在 TrafficMonitor 插件配置目录。
-- Codex Auto 会启动本机已安装的官方 `codex app-server`，通过其标准输入/输出读取额度摘要。
+- Codex Auto 会启动本机已安装的官方 `codex app-server`，通过其标准输入/输出读取额度摘要。CLI 可能联网。只选择来自可信安装的本地 `codex.exe`，插件不会验证其发行者。自动查询和测试连接共享冷却与失败退避。要避免插件发起 Codex 账号查询，请使用“仅本地”或“关闭”。
 - Codex Local 只读取 `CODEX_HOME`（未设置时为当前用户的 `.codex` 目录）下已知的 `sessions` 与 `archived_sessions` 会话目录。
 - 插件和诊断脚本都不读取 `auth.json`，不读取浏览器 Cookie，也不调用任何内部 ChatGPT 端点。
 - Codex 会话文件可能包含敏感内容。实现只提取额度字段，但文件本身不得附到 issue、PR 或发布包。

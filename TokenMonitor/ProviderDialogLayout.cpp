@@ -1,45 +1,21 @@
 #include "ProviderDialogLayout.h"
 
 #include <algorithm>
-#include <cwchar>
+#include "core/ProviderCatalog.h"
 
 namespace
 {
-const ProviderDialogLayout kDeepSeekDialogLayout = {
-    {ProviderConnectionField::ApiKey, ProviderConnectionField::RefreshSeconds, ProviderConnectionField::CurrencyPreference},
-    {ProviderDisplayItem::Balance, ProviderDisplayItem::TodaySpend},
-    L""};
-
-const ProviderDialogLayout kCodexDialogLayout = {
-    {ProviderConnectionField::CodexSourceMode, ProviderConnectionField::CodexRefreshSeconds},
-    {ProviderDisplayItem::CodexFiveHour, ProviderDisplayItem::CodexWeekly},
-    L""};
-
-const ProviderDialogLayout kOpenCodeDialogLayout = {
-    {ProviderConnectionField::ApiKey, ProviderConnectionField::RefreshSeconds},
-    {ProviderDisplayItem::OpenCodeFiveHour, ProviderDisplayItem::OpenCodeWeekly, ProviderDisplayItem::OpenCodeMonthly},
-    L""};
-
 bool IsFullWidthConnectionField(ProviderConnectionField field)
 {
     return field == ProviderConnectionField::ApiKey ||
-        field == ProviderConnectionField::CodexSourceMode ||
-        field == ProviderConnectionField::CodexRefreshSeconds;
+        field == ProviderConnectionField::CodexCliPath;
 }
 }
 
 const ProviderDialogLayout& GetProviderDialogLayout(const std::wstring& provider_id)
 {
-    if (_wcsicmp(provider_id.c_str(), L"codex") == 0)
-    {
-        return kCodexDialogLayout;
-    }
-    if (_wcsicmp(provider_id.c_str(), L"opencode") == 0)
-    {
-        return kOpenCodeDialogLayout;
-    }
-
-    return kDeepSeekDialogLayout;
+    const auto* provider = FindProviderDefinition(provider_id);
+    return provider ? provider->layout : GetDefaultProviderDefinition().layout;
 }
 
 std::wstring GetConnectionFieldLabel(ProviderConnectionField field, const std::wstring& provider_api_key_label)
@@ -54,6 +30,8 @@ std::wstring GetConnectionFieldLabel(ProviderConnectionField field, const std::w
         return L"\u8D27\u5E01\u663E\u793A";
     case ProviderConnectionField::CodexSourceMode:
         return L"\u6765\u6E90\u6A21\u5F0F";
+    case ProviderConnectionField::CodexCliPath:
+        return L"Codex CLI \u8def\u5f84\uff08\u7559\u7a7a\u81ea\u52a8\u67e5\u627e codex.exe\uff09";
     case ProviderConnectionField::CodexRefreshSeconds:
         return L"\u5237\u65B0\u95F4\u9694\uFF08\u79D2\uFF09";
     default:

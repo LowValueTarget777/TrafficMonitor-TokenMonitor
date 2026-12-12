@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ProviderTypes.h"
+#include "../ProviderDialogLayout.h"
 
 #include <memory>
 #include <string>
@@ -24,6 +25,9 @@ struct ProviderDefinition
     bool supports_currency_preference = false;
     bool supports_refresh_interval = false;
     bool supports_codex_quotas = false;
+    ProviderDialogLayout layout;
+    int min_refresh_seconds = 1;
+    int default_refresh_seconds = 30;
     std::vector<std::wstring> supported_item_ids;
     std::vector<std::wstring> settings_fields;
     ProviderAdapterFactory factory = nullptr;

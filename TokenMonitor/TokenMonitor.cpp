@@ -24,11 +24,11 @@ bool PinPluginModuleForProcessLifetime()
 CTokenMonitorPlugin::CTokenMonitorPlugin()
     : m_balance_item(kBalanceItemName, kBalanceTrafficMonitorItemId, kBalanceItemLabel, L":1234.56")
     , m_today_spend_item(kTodaySpendItemName, kTodaySpendTrafficMonitorItemId, kTodaySpendItemLabel, L":12.34")
-    , m_codex_five_hour_item(kCodexFiveHourItemName, kCodexFiveHourTrafficMonitorItemId, kCodexFiveHourItemLabel, L":75%")
-    , m_codex_weekly_item(kCodexWeeklyItemName, kCodexWeeklyTrafficMonitorItemId, kCodexWeeklyItemLabel, L":75%")
-    , m_opencode_five_hour_item(kOpenCodeFiveHourItemName, kOpenCodeFiveHourTrafficMonitorItemId, kOpenCodeFiveHourItemLabel, L":95%")
-    , m_opencode_weekly_item(kOpenCodeWeeklyItemName, kOpenCodeWeeklyTrafficMonitorItemId, kOpenCodeWeeklyItemLabel, L":95%")
-    , m_opencode_monthly_item(kOpenCodeMonthlyItemName, kOpenCodeMonthlyTrafficMonitorItemId, kOpenCodeMonthlyItemLabel, L":95%")
+    , m_codex_five_hour_item(kCodexFiveHourItemName, kCodexFiveHourTrafficMonitorItemId, kCodexFiveHourItemLabel, L":100%")
+    , m_codex_weekly_item(kCodexWeeklyItemName, kCodexWeeklyTrafficMonitorItemId, kCodexWeeklyItemLabel, L":100%")
+    , m_opencode_five_hour_item(kOpenCodeFiveHourItemName, kOpenCodeFiveHourTrafficMonitorItemId, kOpenCodeFiveHourItemLabel, L":100%")
+    , m_opencode_weekly_item(kOpenCodeWeeklyItemName, kOpenCodeWeeklyTrafficMonitorItemId, kOpenCodeWeeklyItemLabel, L":100%")
+    , m_opencode_monthly_item(kOpenCodeMonthlyItemName, kOpenCodeMonthlyTrafficMonitorItemId, kOpenCodeMonthlyItemLabel, L":100%")
 {
 }
 
@@ -70,9 +70,10 @@ const wchar_t* CTokenMonitorPlugin::GetTooltipInfo()
 
 void CTokenMonitorPlugin::DataRequired()
 {
-    const RuntimeSnapshot snapshot = m_service.GetSnapshot();
-    const PluginSettings settings = m_service.GetConfiguration().settings;
-    ApplyPresentation(BuildPluginPresentation(snapshot, settings));
+    RuntimeSnapshot snapshot;
+    PluginSettings settings;
+    if (m_service.ReadPresentationIfChanged(&m_presentation_revision, &snapshot, &settings))
+        ApplyPresentation(BuildPluginPresentation(snapshot, settings));
 }
 
 void CTokenMonitorPlugin::ApplyPresentation(const PluginPresentation& presentation)
@@ -98,6 +99,17 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
 {
     LoadedConfiguration configuration = m_service.GetConfiguration();
     OptionsDialogData dialog_data;
+    struct ClearDraftKeys
+    {
+        OptionsDialogData& data;
+        ~ClearDraftKeys()
+        {
+            for (auto& draft : data.provider_drafts)
+                if (!draft.api_key_plaintext.empty())
+                    SecureZeroMemory(draft.api_key_plaintext.data(), draft.api_key_plaintext.size() * sizeof(wchar_t));
+        }
+    } clear_keys{dialog_data};
+    dialog_data.provider_drafts.reserve(GetSupportedProviderDefinitions().size());
     dialog_data.selected_provider = ResolveOptionsProviderId(configuration.settings.selected_provider);
 
     for (const ProviderDefinition& definition : GetSupportedProviderDefinitions())
@@ -107,6 +119,7 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
         draft.refresh_seconds = entry.refresh_seconds;
         draft.currency_preference = entry.currency_preference;
         draft.source_mode = entry.source_mode;
+        draft.cli_path = entry.cli_path;
         draft.enabled_item_ids = entry.enabled_item_ids;
 
         if (definition.requires_api_key)
@@ -121,7 +134,7 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
         }
     }
 
-    if (!ShowPluginOptionsDialog(reinterpret_cast<HWND>(hParent), g_module_handle, &dialog_data))
+    if (!ShowPluginOptionsDialog(reinterpret_cast<HWND>(hParent), g_module_handle, &dialog_data, m_service))
     {
         return ITMPlugin::OR_OPTION_UNCHANGED;
     }
@@ -129,40 +142,22 @@ ITMPlugin::OptionReturn CTokenMonitorPlugin::ShowOptionsDialog(void* hParent)
     configuration.settings.selected_provider = dialog_data.selected_provider;
     for (const OptionsDialogProviderDraft& draft : dialog_data.provider_drafts)
     {
-        const ProviderDefinition* draft_definition = FindProviderDefinition(draft.provider_id);
-        if (draft_definition == nullptr)
+        auto& entry = configuration.settings.EnsureProviderSettingsEntry(draft.provider_id);
+        std::wstring error;
+        if (!BuildDraftSettings(draft, &entry, &error))
         {
-            continue;
-        }
-        ProviderSettingsEntry& entry = configuration.settings.EnsureProviderSettingsEntry(draft.provider_id);
-        entry.id = draft.provider_id;
-        entry.refresh_seconds = draft.refresh_seconds;
-        entry.currency_preference = draft.currency_preference;
-        entry.source_mode = draft.source_mode;
-        entry.enabled_item_ids = draft.enabled_item_ids;
-
-        if (draft_definition->requires_api_key)
-        {
-            if (ShouldPreserveEncryptedApiKey(draft))
-            {
-                entry.api_key_encrypted = draft.original_api_key_encrypted;
-                continue;
-            }
-
-            std::wstring encrypted_api_key;
-            std::wstring encryption_error;
-            if (!EncryptStringForCurrentUser(draft.api_key_plaintext, &encrypted_api_key, &encryption_error))
-            {
-                MessageBoxW(reinterpret_cast<HWND>(hParent),
-                    (L"\u4FDD\u5B58 " + draft_definition->display_name + L" API Key \u5931\u8D25\uFF1A\r\n" + encryption_error).c_str(),
-                    L"TokenMonitor", MB_ICONERROR | MB_OK);
-                return ITMPlugin::OR_OPTION_UNCHANGED;
-            }
-            entry.api_key_encrypted = std::move(encrypted_api_key);
+            MessageBoxW(reinterpret_cast<HWND>(hParent), error.c_str(), L"TokenMonitor", MB_ICONERROR | MB_OK);
+            return ITMPlugin::OR_OPTION_UNCHANGED;
         }
     }
 
-    m_service.ApplyConfiguration(configuration);
+    std::wstring save_error;
+    if (!m_service.ApplyConfiguration(configuration, &save_error))
+    {
+        MessageBoxW(reinterpret_cast<HWND>(hParent),
+            (L"\u8BBE\u7F6E\u5DF2\u4E34\u65F6\u751F\u6548\uFF0C\u4F46\u672A\u4FDD\u5B58\u5230\u78C1\u76D8\u3002\u91CD\u542F\u540E\u53EF\u80FD\u4E22\u5931\uFF1A\r\n" + save_error).c_str(),
+            L"TokenMonitor", MB_ICONWARNING | MB_OK);
+    }
     return ITMPlugin::OR_OPTION_CHANGED;
 }
 
@@ -173,13 +168,13 @@ const wchar_t* CTokenMonitorPlugin::GetInfo(PluginInfoIndex index)
     case TMI_NAME:
         return L"TokenMonitor";
     case TMI_DESCRIPTION:
-        return L"\u5728 TrafficMonitor \u4E2D\u663E\u793A DeepSeek \u4F59\u989D\u3001\u65E5\u6D88\u8017\u548C Codex \u989D\u5EA6";
+        return L"\u663e\u793a DeepSeek \u4f59\u989d\u4e0e\u65e5\u6d88\u8017\u3001Codex \u548c OpenCode Go \u5269\u4f59\u989d\u5ea6";
     case TMI_AUTHOR:
         return L"lowvaluetarget";
     case TMI_COPYRIGHT:
         return L"Copyright (C) 2026";
     case TMI_VERSION:
-        return L"1.2.0";
+        return L"1.3.0";
     case TMI_URL:
         return L"";
     default:
@@ -214,10 +209,6 @@ void CTokenMonitorPlugin::OnInitialize(ITrafficMonitor* pApp)
         m_app->ShowNotifyMessage((L"TokenMonitor \u914D\u7F6E\u52A0\u8F7D\u5931\u8D25\uFF1A" + m_config_load_error).c_str());
     }
     m_service.Start();
-    if (!m_config_path.empty())
-    {
-        m_service.RequestImmediateRefresh();
-    }
 }
 
 void CTokenMonitorPlugin::LoadConfigurationFromDisk()

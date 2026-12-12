@@ -56,6 +56,7 @@ struct ProviderSettingsEntry
     std::wstring api_key_encrypted;
     std::wstring currency_preference = L"CNY";
     std::wstring source_mode = kCodexSourceModeAuto;
+    std::wstring cli_path;
 
     bool IsItemEnabled(const std::wstring& item_id) const
     {
@@ -140,6 +141,7 @@ struct OptionsDialogProviderDraft
     int refresh_seconds = kDefaultDeepSeekRefreshSeconds;
     std::wstring currency_preference = L"CNY";
     std::wstring source_mode = kCodexSourceModeAuto;
+    std::wstring cli_path;
     std::vector<std::wstring> enabled_item_ids = {kDeepSeekBalanceItemId, kDeepSeekTodaySpendItemId};
 
     bool IsItemEnabled(const std::wstring& item_id) const

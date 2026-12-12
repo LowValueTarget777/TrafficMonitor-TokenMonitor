@@ -122,6 +122,11 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
 
     std::wostringstream tooltip;
     tooltip << L"TokenMonitor";
+    if (!snapshot.persistence_error.empty())
+    {
+        tooltip << L"\r\n\u914D\u7F6E\u4FDD\u5B58\u5931\u8D25\uFF08\u91CD\u542F\u540E\u8BBE\u7F6E\u6216\u65E5\u6D88\u8017\u53EF\u80FD\u4E22\u5931\uFF09\uFF1A"
+            << SanitizeError(snapshot.persistence_error);
+    }
     if (presentation.balance.enabled || presentation.today_spend.enabled)
     {
         tooltip << L"\r\nDeepSeek";
@@ -134,6 +139,8 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
             tooltip << L"\r\n\u603B\u4F59\u989D\uFF1A" << FormatCurrency(balance.currency, balance.total_balance);
             tooltip << L"\r\n\u4ECA\u65E5\u6D88\u8017\uFF1A" << FormatCurrency(balance.currency, deepseek->daily_spend.today_spend);
         }
+        if (deepseek_fresh && !deepseek->daily_spend.last_balance_increase_at.empty())
+            tooltip << L"\r\n\u68c0\u6d4b\u5230\u4f59\u989d\u589e\u52a0\uff0c\u5df2\u4fdd\u7559\u6b64\u524d\u7684\u65e5\u6d88\u8017";
         if (deepseek != nullptr && deepseek->last_request_failed && !deepseek->last_error.empty())
         {
             tooltip << L"\r\n\u9519\u8BEF\uFF1A" << SanitizeError(deepseek->last_error);
@@ -146,6 +153,8 @@ PluginPresentation BuildPluginPresentation(const RuntimeSnapshot& snapshot, cons
         tooltip << L"\r\n\u6765\u6E90\uFF1A" << (codex_fresh && !codex->latest_result.source_name.empty() ? codex->latest_result.source_name : L"--");
         tooltip << L"\r\n\u65B0\u9C9C\u5EA6\uFF1A" << FormatFreshness(codex_fresh, codex != nullptr && codex->last_request_failed);
         tooltip << L"\r\n\u6700\u540E\u6210\u529F\uFF1A" << (codex == nullptr ? L"--" : FormatLastSuccess(codex->last_success_at_unix));
+        if (codex && !codex->latest_result.source_warning.empty())
+            tooltip << L"\r\n\u63d0\u793a\uff1a" << SanitizeError(codex->latest_result.source_warning);
         if (codex_fresh)
         {
             tooltip << L"\r\n\u53EF\u7528\u7A97\u53E3\uFF1A";

@@ -4,7 +4,8 @@
 #include "ProviderCatalog.h"
 
 #include <chrono>
-#include <atomic>
+#include <future>
+#include <set>
 #include <condition_variable>
 #include <functional>
 #include <map>
@@ -25,38 +26,26 @@ public:
     ~ProviderMonitorService();
 
     void SetConfigPath(const std::wstring& config_path);
-    void ApplyConfiguration(const LoadedConfiguration& configuration);
+    bool ApplyConfiguration(const LoadedConfiguration& configuration, std::wstring* error_message = nullptr);
     LoadedConfiguration GetConfiguration() const;
     RuntimeSnapshot GetSnapshot() const;
 
     void Start();
     void Stop();
-    void RequestImmediateRefresh();
+    void RequestImmediateRefresh(const std::wstring& provider_id = {});
+    bool ReadPresentationIfChanged(unsigned long long* revision, RuntimeSnapshot* snapshot, PluginSettings* settings);
+    std::future<ProviderPollResult> TestConnection(ProviderSettingsEntry settings);
 
 private:
-    struct ActiveProvider
+    struct Probe
     {
         ProviderSettingsEntry settings;
-        std::shared_ptr<IProviderAdapter> adapter;
-        std::wstring factory_error;
-        std::chrono::steady_clock::time_point next_due{};
-        int refresh_seconds = 30;
-        bool in_flight = false;
-        unsigned long long generation = 0;
+        std::promise<ProviderPollResult> result;
     };
-
-    struct PollJob
-    {
-        std::thread thread;
-        std::shared_ptr<std::atomic<bool>> completed;
-    };
-
-    void WorkerMain();
-    std::map<std::wstring, ActiveProvider> BuildActiveProviders(const LoadedConfiguration& configuration) const;
-    void StartPollJob(const std::wstring& provider_id, ActiveProvider& active);
-    void ReapCompletedPollJobs(std::unique_lock<std::mutex>& lock);
-    void ApplyPollResult(const std::wstring& provider_id, int refresh_seconds, ProviderPollResult result);
-    void PersistConfigurationIfPossible();
+    void WorkerMain(const ProviderDefinition& definition);
+    bool ApplyPollResult(const std::wstring& provider_id, int refresh_seconds, ProviderPollResult result);
+    void ExpireLocked(long long now_unix) const;
+    bool PersistConfigurationIfPossible(std::wstring* error_message = nullptr);
 
 private:
     std::vector<ProviderDefinition> provider_definitions_;
@@ -64,15 +53,14 @@ private:
     mutable std::mutex mutex_;
     std::mutex persistence_mutex_;
     std::condition_variable wake_signal_;
-    std::thread worker_thread_;
+    std::vector<std::thread> workers_;
     bool started_ = false;
     bool stop_requested_ = false;
-    bool refresh_requested_ = false;
-    bool adapters_dirty_ = true;
+    std::set<std::wstring> refresh_requested_;
+    std::map<std::wstring, Probe> probes_;
+    mutable unsigned long long presentation_revision_ = 1;
     unsigned long long configuration_generation_ = 0;
     LoadedConfiguration configuration_;
-    RuntimeSnapshot runtime_snapshot_;
-    std::map<std::wstring, ActiveProvider> active_providers_;
-    std::vector<PollJob> poll_jobs_;
+    mutable RuntimeSnapshot runtime_snapshot_;
     std::wstring config_path_;
 };

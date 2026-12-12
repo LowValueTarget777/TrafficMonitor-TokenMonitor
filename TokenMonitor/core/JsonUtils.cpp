@@ -1,7 +1,10 @@
 #include "JsonUtils.h"
 
 #include <cctype>
-#include <cstdlib>
+#include <charconv>
+#include <cmath>
+#include <limits>
+#include <string_view>
 
 namespace
 {
@@ -273,22 +276,50 @@ size_t SkipWhitespace(const std::string& text, size_t position)
     return position;
 }
 
+size_t SkipStringValue(const std::string& json, size_t position);
+
+// Match direct object members only. Nested provider settings and RPC IDs are independent.
 size_t FindValueStart(const std::string& json, const std::string& key)
 {
-    const std::string pattern = "\"" + key + "\"";
-    const size_t key_position = json.find(pattern);
-    if (key_position == std::string::npos)
+    int depth = 0;
+    for (size_t pos = 0; pos < json.size(); ++pos)
     {
-        return std::string::npos;
+        const char c = json[pos];
+        if (c == '{' || c == '[')
+        {
+            ++depth;
+        }
+        else if (c == '}' || c == ']')
+        {
+            --depth;
+        }
+        else if (c == '"')
+        {
+            const size_t end = SkipStringValue(json, pos);
+            if (end == std::string::npos)
+                return end;
+            if (depth == 1 && end - pos == key.size() + 2 && json.compare(pos + 1, key.size(), key) == 0)
+            {
+                const size_t colon = SkipWhitespace(json, end);
+                if (colon < json.size() && json[colon] == ':')
+                    return SkipWhitespace(json, colon + 1);
+            }
+            pos = end - 1;
+        }
     }
+    return std::string::npos;
+}
 
-    const size_t colon_position = json.find(':', key_position + pattern.size());
-    if (colon_position == std::string::npos)
-    {
-        return std::string::npos;
-    }
-
-    return SkipWhitespace(json, colon_position + 1);
+std::optional<double> FiniteNumber(std::string_view text)
+{
+    if (text.empty())
+        return std::nullopt;
+    double value = 0;
+    const auto end = text.data() + text.size();
+    const auto parsed = std::from_chars(text.data(), end, value);
+    if (parsed.ec != std::errc{} || parsed.ptr != end || !std::isfinite(value))
+        return std::nullopt;
+    return value;
 }
 
 std::optional<std::string> ParseJsonString(const std::string& json, size_t start_position)
@@ -543,31 +574,11 @@ std::optional<std::string> JsonUtils::ExtractString(const std::string& json, con
 
 std::optional<int> JsonUtils::ExtractInt(const std::string& json, const std::string& key)
 {
-    const size_t start = FindValueStart(json, key);
-    if (start == std::string::npos)
-    {
+    const auto value = ExtractDouble(json, key);
+    if (!value || std::trunc(*value) != *value || *value < (std::numeric_limits<int>::min)() ||
+        *value > (std::numeric_limits<int>::max)())
         return std::nullopt;
-    }
-
-    size_t end = start;
-    while (end < json.size() && (std::isdigit(static_cast<unsigned char>(json[end])) != 0 || json[end] == '-'))
-    {
-        ++end;
-    }
-
-    if (end == start)
-    {
-        return std::nullopt;
-    }
-
-    try
-    {
-        return std::stoi(json.substr(start, end - start));
-    }
-    catch (...)
-    {
-        return std::nullopt;
-    }
+    return static_cast<int>(*value);
 }
 
 std::optional<bool> JsonUtils::ExtractBool(const std::string& json, const std::string& key)
@@ -591,42 +602,19 @@ std::optional<bool> JsonUtils::ExtractBool(const std::string& json, const std::s
 
 std::optional<double> JsonUtils::ExtractDoubleFromString(const std::string& json, const std::string& key)
 {
-    const std::optional<std::string> value = ExtractString(json, key);
-    if (!value.has_value())
-    {
-        return std::nullopt;
-    }
-
-    try
-    {
-        return std::stod(*value);
-    }
-    catch (...)
-    {
-        return std::nullopt;
-    }
+    const auto text = ExtractString(json, key);
+    return text ? FiniteNumber(*text) : std::nullopt;
 }
 
 std::optional<double> JsonUtils::ExtractDouble(const std::string& json, const std::string& key)
 {
-    if (const std::optional<double> quoted = ExtractDoubleFromString(json, key); quoted.has_value())
-    {
-        return quoted;
-    }
-
     const size_t start = FindValueStart(json, key);
-    if (start == std::string::npos)
-    {
+    if (start == std::string::npos || start >= json.size())
         return std::nullopt;
-    }
-
-    char* end = nullptr;
-    const double value = std::strtod(json.c_str() + start, &end);
-    if (end == json.c_str() + start)
-    {
-        return std::nullopt;
-    }
-    return value;
+    if (json[start] == '"')
+        return ExtractDoubleFromString(json, key);
+    const size_t end = json.find_first_of(",}] \t\r\n", start);
+    return FiniteNumber(std::string_view(json).substr(start, end - start));
 }
 
 std::optional<std::string> JsonUtils::ExtractObject(const std::string& json, const std::string& key)

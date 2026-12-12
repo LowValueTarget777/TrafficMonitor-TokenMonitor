@@ -1,6 +1,6 @@
 # 贡献指南
 
-感谢参与 `TrafficMonitor-TokenMonitor`。当前公开范围只包含 DeepSeek 与 Codex；请保持统一 provider 架构，不要为单一来源复制独立的轮询或设置页面。
+感谢参与 `TrafficMonitor-TokenMonitor`。当前支持 DeepSeek、Codex 和 OpenCode Go；请保持统一 provider 架构，不要为单一来源复制独立的轮询或设置页面。
 
 ## 开发环境
 
@@ -26,13 +26,13 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify.ps1
 5. 涉及 Codex 来源时额外运行脱敏诊断，并只在 issue/PR 中粘贴其摘要输出：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\diagnose-codex.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\diagnose-codex.ps1 -Mode Local
 ```
 
-6. 涉及打包时使用临时版本字符串检查内容，不要为验证修改项目版本：
+6. 涉及打包时使用项目版本检查内容，脚本会拒绝与插件版本不一致的包名：
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Version 0.0.0-local -Platform x64
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\package.ps1 -Platform x64
 ```
 
 7. 修改发布工作流或版本逻辑时，额外运行版本校验测试：
@@ -60,7 +60,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\tests\validate-rel
 CI 的基线是：
 
 - Debug x64 构建并运行 `TokenMonitorTests.exe`
-- Release x64 构建 `TokenMonitor.dll`
+- Release x64 构建 `TokenMonitor.dll`，用隔离配置验证 DLL 和设置页
 
 `release` 工作流的手动运行只能生成 Actions artifact；正式 GitHub Release 必须由与项目版本一致的 `v*` 标签触发。
 

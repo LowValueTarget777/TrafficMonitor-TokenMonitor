@@ -10,6 +10,7 @@ enum class ProviderConnectionField
     CurrencyPreference,
     CodexSourceMode,
     CodexRefreshSeconds,
+    CodexCliPath,
 };
 
 enum class ProviderDisplayItem

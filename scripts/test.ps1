@@ -23,6 +23,7 @@ try {
     }
 
     Write-Host "Tests passed: $testExePath"
+    & (Join-Path $PSScriptRoot 'test-codex-diagnostics.ps1')
 }
 finally {
     Pop-Location

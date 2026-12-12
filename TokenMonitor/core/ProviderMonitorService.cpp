@@ -3,6 +3,7 @@
 #include "ConfigStore.h"
 #include "DailySpendCalculator.h"
 #include "../util/TimeUtils.h"
+#include "../util/SecurityUtils.h"
 
 #include <algorithm>
 #include <chrono>
@@ -17,20 +18,55 @@ long long CurrentUnixTime()
     return std::chrono::duration_cast<std::chrono::seconds>(Now().time_since_epoch()).count();
 }
 
-int NormalizeRuntimeRefreshSeconds(int refresh_seconds)
+bool ExpireSnapshot(ProviderRuntimeSnapshot& runtime, int refresh_seconds, long long now_unix)
 {
-    return (std::max)(1, refresh_seconds);
+    if (!runtime.has_success)
+        return false;
+    if (runtime.last_success_at_unix <= 0 || now_unix - runtime.last_success_at_unix >
+        (std::max)(3LL * refresh_seconds, 300LL))
+    {
+        runtime.is_stale = true;
+        runtime.has_success = false;
+        runtime.latest_result.success = false;
+        runtime.latest_result.balance.reset();
+        runtime.latest_result.five_hour = {};
+        runtime.latest_result.weekly = {};
+        runtime.latest_result.monthly = {};
+        return true;
+    }
+    auto& result = runtime.latest_result;
+    bool changed = ExpireQuotaWindow(result.five_hour, now_unix);
+    changed |= ExpireQuotaWindow(result.weekly, now_unix);
+    changed |= ExpireQuotaWindow(result.monthly, now_unix);
+    return changed;
 }
 
-void MergeCurrentProviderStates(
-    const PersistedPluginState& current_state,
-    PersistedPluginState* incoming_state)
+bool SameConnection(const ProviderSettingsEntry& left, const ProviderSettingsEntry& right)
 {
-    for (const auto& [provider_id, provider_state] : current_state.provider_states)
-    {
-        incoming_state->provider_states[provider_id] = provider_state;
-    }
+    return left.refresh_seconds == right.refresh_seconds && left.source_mode == right.source_mode &&
+        left.cli_path == right.cli_path && left.currency_preference == right.currency_preference &&
+        left.api_key_encrypted == right.api_key_encrypted;
+}
 
+ProviderPollResult PollAdapter(const ProviderDefinition& definition, const ProviderSettingsEntry& settings,
+    std::unique_ptr<IProviderAdapter>& adapter)
+{
+    ProviderPollResult result;
+    try
+    {
+        if (!adapter && definition.factory)
+            adapter = definition.factory(settings, &result.error_message);
+        if (adapter)
+            return adapter->Poll();
+        if (result.error_message.empty())
+            result.error_message = L"\u65e0\u6cd5\u521b\u5efa\u4f9b\u5e94\u5546\u8fde\u63a5";
+    }
+    catch (...)
+    {
+        adapter.reset();
+        result.error_message = L"\u67e5\u8be2\u5f02\u5e38\uff0c\u8bf7\u68c0\u67e5\u8bbe\u7f6e\u540e\u91cd\u8bd5";
+    }
+    return result;
 }
 }
 
@@ -62,20 +98,40 @@ void ProviderMonitorService::SetConfigPath(const std::wstring& config_path)
     config_path_ = config_path;
 }
 
-void ProviderMonitorService::ApplyConfiguration(const LoadedConfiguration& configuration)
+bool ProviderMonitorService::ApplyConfiguration(const LoadedConfiguration& configuration, std::wstring* error_message)
 {
     {
         std::lock_guard<std::mutex> lock(mutex_);
         LoadedConfiguration merged_configuration = configuration;
-        MergeCurrentProviderStates(configuration_.persisted_state, &merged_configuration.persisted_state);
+        for (const auto& previous : configuration_.settings.providers)
+        {
+            const auto* incoming = configuration.settings.FindProviderSettingsEntry(previous.id);
+            if (incoming == nullptr || incoming->currency_preference != previous.currency_preference ||
+                !EncryptedStringsHaveSamePlaintext(previous.api_key_encrypted, incoming->api_key_encrypted))
+            {
+                merged_configuration.persisted_state.provider_states.erase(previous.id);
+                runtime_snapshot_.providers.erase(previous.id);
+                continue;
+            }
+            merged_configuration.settings.EnsureProviderSettingsEntry(previous.id).api_key_encrypted = previous.api_key_encrypted;
+            if (incoming->source_mode != previous.source_mode || incoming->cli_path != previous.cli_path ||
+                incoming->enabled_item_ids.empty())
+                runtime_snapshot_.providers.erase(previous.id);
+            const auto state = configuration_.persisted_state.provider_states.find(previous.id);
+            if (state != configuration_.persisted_state.provider_states.end())
+            {
+                merged_configuration.persisted_state.provider_states[previous.id] = state->second;
+            }
+        }
         configuration_ = std::move(merged_configuration);
         ++configuration_generation_;
-        adapters_dirty_ = true;
-        refresh_requested_ = true;
+        ++presentation_revision_;
+        refresh_requested_.clear();
     }
 
-    PersistConfigurationIfPossible();
+    const bool saved = PersistConfigurationIfPossible(error_message);
     wake_signal_.notify_all();
+    return saved;
 }
 
 LoadedConfiguration ProviderMonitorService::GetConfiguration() const
@@ -84,25 +140,47 @@ LoadedConfiguration ProviderMonitorService::GetConfiguration() const
     return configuration_;
 }
 
+void ProviderMonitorService::ExpireLocked(long long now_unix) const
+{
+    for (const auto& definition : provider_definitions_)
+    {
+        const auto* settings = configuration_.settings.FindProviderSettingsEntry(definition.id);
+        auto* runtime = FindProviderRuntimeSnapshot(runtime_snapshot_, definition.id);
+        if (settings && runtime && ExpireSnapshot(*runtime, ResolveProviderRefreshSeconds(definition, *settings), now_unix))
+            ++presentation_revision_;
+    }
+}
+
 RuntimeSnapshot ProviderMonitorService::GetSnapshot() const
 {
     std::lock_guard<std::mutex> lock(mutex_);
+    ExpireLocked(clock_());
     return runtime_snapshot_;
+}
+
+bool ProviderMonitorService::ReadPresentationIfChanged(unsigned long long* revision, RuntimeSnapshot* snapshot,
+    PluginSettings* settings)
+{
+    std::lock_guard<std::mutex> lock(mutex_);
+    ExpireLocked(clock_());
+    if (*revision == presentation_revision_)
+        return false;
+    *snapshot = runtime_snapshot_;
+    *settings = configuration_.settings;
+    *revision = presentation_revision_;
+    return true;
 }
 
 void ProviderMonitorService::Start()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     if (started_)
-    {
         return;
-    }
-
     started_ = true;
     stop_requested_ = false;
-    refresh_requested_ = true;
-    adapters_dirty_ = true;
-    worker_thread_ = std::thread(&ProviderMonitorService::WorkerMain, this);
+    workers_.reserve(provider_definitions_.size());
+    for (const auto& definition : provider_definitions_)
+        workers_.emplace_back(&ProviderMonitorService::WorkerMain, this, std::cref(definition));
 }
 
 void ProviderMonitorService::Stop()
@@ -110,268 +188,155 @@ void ProviderMonitorService::Stop()
     {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!started_)
-        {
             return;
-        }
         stop_requested_ = true;
     }
-
     wake_signal_.notify_all();
-    if (worker_thread_.joinable())
-    {
-        worker_thread_.join();
-    }
-
-    for (PollJob& job : poll_jobs_)
-    {
-        if (job.thread.joinable())
-        {
-            job.thread.join();
-        }
-    }
-
+    for (auto& worker : workers_)
+        if (worker.joinable())
+            worker.join();
     std::lock_guard<std::mutex> lock(mutex_);
-    poll_jobs_.clear();
-    active_providers_.clear();
+    workers_.clear();
+    probes_.clear();
     started_ = false;
-    stop_requested_ = false;
 }
 
-void ProviderMonitorService::RequestImmediateRefresh()
+void ProviderMonitorService::RequestImmediateRefresh(const std::wstring& provider_id)
 {
     {
         std::lock_guard<std::mutex> lock(mutex_);
-        refresh_requested_ = true;
+        for (const auto& definition : provider_definitions_)
+            if (provider_id.empty() || provider_id == definition.id)
+                refresh_requested_.insert(definition.id);
     }
     wake_signal_.notify_all();
 }
 
-std::map<std::wstring, ProviderMonitorService::ActiveProvider> ProviderMonitorService::BuildActiveProviders(
-    const LoadedConfiguration& configuration) const
+std::future<ProviderPollResult> ProviderMonitorService::TestConnection(ProviderSettingsEntry settings)
 {
-    std::map<std::wstring, ActiveProvider> active_providers;
-    const auto now = std::chrono::steady_clock::now();
-    for (const ProviderDefinition& definition : provider_definitions_)
+    Probe probe;
+    auto future = probe.result.get_future();
+    const auto id = settings.id;
+    std::lock_guard<std::mutex> lock(mutex_);
+    const bool known = std::any_of(provider_definitions_.begin(), provider_definitions_.end(),
+        [&](const auto& definition) { return definition.id == id; });
+    if (!known || !started_ || stop_requested_ || probes_.count(id) ||
+        (id == kCodexProviderId && settings.source_mode == kCodexSourceModeOff))
     {
-        const ProviderSettingsEntry* settings = configuration.settings.FindProviderSettingsEntry(definition.id);
-        if (settings == nullptr || !HasAnyEnabledProviderItem(definition, *settings))
-        {
-            continue;
-        }
-
-        ActiveProvider active;
-        active.settings = *settings;
-        active.refresh_seconds = ResolveProviderRefreshSeconds(definition, *settings);
-        active.next_due = now;
-        if (definition.factory == nullptr)
-        {
-            active.factory_error = L"Provider adapter factory is unavailable.";
-        }
-        else
-        {
-            try
-            {
-                std::unique_ptr<IProviderAdapter> adapter = definition.factory(active.settings, &active.factory_error);
-                active.adapter = std::shared_ptr<IProviderAdapter>(std::move(adapter));
-            }
-            catch (...)
-            {
-                active.factory_error = L"Provider adapter creation failed unexpectedly.";
-            }
-            if (!active.adapter && active.factory_error.empty())
-            {
-                active.factory_error = L"Unable to create the provider adapter.";
-            }
-        }
-        active_providers.emplace(definition.id, std::move(active));
+        ProviderPollResult result;
+        result.error_message = L"\u670d\u52a1\u5df2\u5173\u95ed\u6216\u6709\u6d4b\u8bd5\u6b63\u5728\u7b49\u5f85";
+        probe.result.set_value(std::move(result));
+        return future;
     }
-    return active_providers;
+    probe.settings = std::move(settings);
+    probes_.emplace(id, std::move(probe));
+    wake_signal_.notify_all();
+    return future;
 }
 
-void ProviderMonitorService::WorkerMain()
+void ProviderMonitorService::WorkerMain(const ProviderDefinition& definition)
 {
+    using Clock = std::chrono::steady_clock;
+    const auto& id = definition.id;
+    std::unique_ptr<IProviderAdapter> adapter;
+    std::optional<unsigned long long> generation;
+    ProviderSettingsEntry settings;
+    bool enabled = false;
+    int interval = 30;
+    auto due = Clock::now();
     std::unique_lock<std::mutex> lock(mutex_);
     while (!stop_requested_)
     {
-        ReapCompletedPollJobs(lock);
-        if (stop_requested_)
+        if (generation != configuration_generation_)
         {
-            break;
-        }
-
-        if (adapters_dirty_)
-        {
-            const LoadedConfiguration configuration_copy = configuration_;
-            const unsigned long long generation = configuration_generation_;
+            generation = configuration_generation_;
+            const auto* entry = configuration_.settings.FindProviderSettingsEntry(id);
+            const bool was_enabled = enabled;
+            enabled = entry && HasAnyEnabledProviderItem(definition, *entry);
+            if (enabled && was_enabled && adapter && SameConnection(settings, *entry))
+            {
+                settings = *entry;
+                if (auto* previous = FindProviderRuntimeSnapshot(runtime_snapshot_, id))
+                    previous->refreshing = false;
+                continue;
+            }
+            if (enabled)
+            {
+                settings = *entry;
+                interval = ResolveProviderRefreshSeconds(definition, settings);
+                due = Clock::now();
+            }
+            else
+            {
+                runtime_snapshot_.providers.erase(id);
+                refresh_requested_.erase(id);
+            }
+            // Closing the CLI process may wait for it to exit. Never hold the UI lock here.
             lock.unlock();
-            auto rebuilt_providers = BuildActiveProviders(configuration_copy);
+            adapter.reset();
             lock.lock();
-            if (generation != configuration_generation_)
-            {
-                continue;
-            }
-
-            active_providers_ = std::move(rebuilt_providers);
-            for (auto& [provider_id, active] : active_providers_)
-            {
-                active.generation = generation;
-            }
-            adapters_dirty_ = false;
-            std::set<std::wstring> active_ids;
-            for (const auto& [provider_id, active] : active_providers_)
-            {
-                active_ids.insert(provider_id);
-            }
-            for (auto snapshot = runtime_snapshot_.providers.begin(); snapshot != runtime_snapshot_.providers.end();)
-            {
-                if (active_ids.find(snapshot->first) == active_ids.end())
-                {
-                    snapshot = runtime_snapshot_.providers.erase(snapshot);
-                }
-                else
-                {
-                    ++snapshot;
-                }
-            }
-        }
-
-        const bool force_refresh = refresh_requested_;
-        refresh_requested_ = false;
-        const auto now = std::chrono::steady_clock::now();
-        std::vector<std::wstring> due_provider_ids;
-        auto next_due = std::chrono::steady_clock::time_point::max();
-        for (auto& [provider_id, active] : active_providers_)
-        {
-            if (active.in_flight)
-            {
-                if (force_refresh)
-                {
-                    active.next_due = now;
-                }
-                continue;
-            }
-            if (force_refresh || active.next_due <= now)
-            {
-                due_provider_ids.push_back(provider_id);
-            }
-            else
-            {
-                next_due = (std::min)(next_due, active.next_due);
-            }
-        }
-
-        if (due_provider_ids.empty())
-        {
-            if (next_due == std::chrono::steady_clock::time_point::max())
-            {
-                wake_signal_.wait(lock);
-            }
-            else
-            {
-                wake_signal_.wait_until(lock, next_due);
-            }
             continue;
         }
-
-        for (const std::wstring& provider_id : due_provider_ids)
+        if (auto pending = probes_.extract(id); pending)
         {
-            auto active = active_providers_.find(provider_id);
-            if (active == active_providers_.end())
-            {
+            lock.unlock();
+            auto& probe = pending.mapped();
+            std::unique_ptr<IProviderAdapter> temporary;
+            auto result = PollAdapter(definition, probe.settings, temporary);
+            temporary.reset();
+            probe.result.set_value(std::move(result));
+            lock.lock();
+            continue;
+        }
+        if (!enabled)
+        {
+            wake_signal_.wait(lock);
+            continue;
+        }
+        if (!refresh_requested_.erase(id) && Clock::now() < due)
+        {
+            wake_signal_.wait_until(lock, due);
+            continue;
+        }
+        if (auto* previous = FindProviderRuntimeSnapshot(runtime_snapshot_, id))
+            previous->refreshing = true;
+        lock.unlock();
+        auto result = PollAdapter(definition, settings, adapter);
+        lock.lock();
+        if (stop_requested_)
+            break;
+        if (generation != configuration_generation_)
+        {
+            const auto* current = configuration_.settings.FindProviderSettingsEntry(id);
+            if (!current || !HasAnyEnabledProviderItem(definition, *current) || !SameConnection(settings, *current))
                 continue;
-            }
-
-            const int refresh_seconds = NormalizeRuntimeRefreshSeconds(active->second.refresh_seconds);
-            active->second.next_due = std::chrono::steady_clock::now() + std::chrono::seconds(refresh_seconds);
-            StartPollJob(provider_id, active->second);
         }
-    }
-}
-
-void ProviderMonitorService::StartPollJob(const std::wstring& provider_id, ActiveProvider& active)
-{
-    const std::shared_ptr<IProviderAdapter> adapter = active.adapter;
-    const std::wstring factory_error = active.factory_error;
-    const unsigned long long generation = active.generation;
-    const int refresh_seconds = NormalizeRuntimeRefreshSeconds(active.refresh_seconds);
-    const auto completed = std::make_shared<std::atomic<bool>>(false);
-    active.in_flight = true;
-
-    PollJob job;
-    job.completed = completed;
-    job.thread = std::thread([this, provider_id, adapter, factory_error, generation, refresh_seconds, completed]() {
-        ProviderPollResult result;
-        if (!adapter)
+        const bool changed = ApplyPollResult(id, interval, std::move(result));
+        auto& runtime = runtime_snapshot_.providers.at(id);
+        runtime.refreshing = false;
+        runtime.next_refresh_at_unix = clock_() + interval;
+        due = Clock::now() + std::chrono::seconds(interval);
+        ++presentation_revision_;
+        if (changed || !runtime_snapshot_.persistence_error.empty())
         {
-            result.error_message = factory_error;
-        }
-        else
-        {
-            try
-            {
-                result = adapter->Poll();
-            }
-            catch (...)
-            {
-                result.error_message = L"Provider poll failed unexpectedly.";
-            }
-        }
-
-        const bool result_has_persisted_state = result.success && result.balance.has_value();
-        bool should_persist = false;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            auto active_provider = active_providers_.find(provider_id);
-            if (!stop_requested_ && generation == configuration_generation_ &&
-                active_provider != active_providers_.end() && active_provider->second.generation == generation)
-            {
-                active_provider->second.in_flight = false;
-                ApplyPollResult(provider_id, refresh_seconds, std::move(result));
-                should_persist = result_has_persisted_state;
-            }
-        }
-
-        if (should_persist)
-        {
+            lock.unlock();
             PersistConfigurationIfPossible();
-        }
-        completed->store(true);
-        wake_signal_.notify_all();
-    });
-    poll_jobs_.push_back(std::move(job));
-}
-
-void ProviderMonitorService::ReapCompletedPollJobs(std::unique_lock<std::mutex>& lock)
-{
-    std::vector<std::thread> completed_threads;
-    for (auto job = poll_jobs_.begin(); job != poll_jobs_.end();)
-    {
-        if (job->completed->load())
-        {
-            completed_threads.push_back(std::move(job->thread));
-            job = poll_jobs_.erase(job);
-        }
-        else
-        {
-            ++job;
+            lock.lock();
         }
     }
-
-    lock.unlock();
-    for (std::thread& thread : completed_threads)
-    {
-        if (thread.joinable())
-        {
-            thread.join();
-        }
-    }
-    lock.lock();
 }
 
-void ProviderMonitorService::ApplyPollResult(const std::wstring& provider_id, int refresh_seconds, ProviderPollResult result)
+bool ProviderMonitorService::ApplyPollResult(const std::wstring& provider_id, int refresh_seconds, ProviderPollResult result)
 {
     ProviderRuntimeSnapshot& runtime = runtime_snapshot_.providers[provider_id];
     const long long now_unix = clock_();
+    if (result.success && runtime.has_success && !result.source_warning.empty() &&
+        result.fetched_at_unix < runtime.last_success_at_unix)
+    {
+        // A fallback event predating the cached RPC snapshot must not rewind the taskbar.
+        result.success = false;
+        result.error_message = result.source_warning + L"\uff0c\u672c\u5730\u8bb0\u5f55\u65e9\u4e8e\u4e0a\u6b21\u6210\u529f\u65f6\u95f4";
+    }
     if (result.success)
     {
         runtime.latest_result = std::move(result);
@@ -393,15 +358,21 @@ void ProviderMonitorService::ApplyPollResult(const std::wstring& provider_id, in
                 balance,
                 CurrentLocalDayKey(),
                 balance.fetched_at);
-            persisted_state = daily_update.persisted_state;
+            const auto& next = daily_update.persisted_state;
+            const bool changed = persisted_state.last_day_key != next.last_day_key ||
+                persisted_state.currency != next.currency || persisted_state.opening_balance != next.opening_balance ||
+                persisted_state.last_balance_snapshot != next.last_balance_snapshot ||
+                persisted_state.last_balance_increase_at != next.last_balance_increase_at;
+            persisted_state = next;
             runtime.daily_spend = daily_update.state;
             runtime.balance_increase_detected = daily_update.balance_increased;
+            return changed;
         }
     }
     else
     {
         runtime.last_request_failed = true;
-        runtime.last_error = result.error_message.empty() ? L"Provider poll failed." : result.error_message;
+        runtime.last_error = result.error_message.empty() ? L"\u5237\u65b0\u5931\u8d25" : result.error_message;
         runtime.balance_increase_detected = false;
         if (!runtime.has_success)
         {
@@ -412,20 +383,13 @@ void ProviderMonitorService::ApplyPollResult(const std::wstring& provider_id, in
         {
             runtime.latest_result.success = false;
             runtime.latest_result.error_message = runtime.last_error;
-            const long long stale_after_seconds = (std::max)(3LL * refresh_seconds, 300LL);
-            runtime.is_stale = now_unix - runtime.last_success_at_unix > stale_after_seconds;
-            if (runtime.is_stale)
-            {
-                runtime.has_success = false;
-                runtime.latest_result.balance.reset();
-                runtime.latest_result.five_hour = QuotaWindowSnapshot{};
-                runtime.latest_result.weekly = QuotaWindowSnapshot{};
-            }
+            ExpireSnapshot(runtime, refresh_seconds, now_unix);
         }
     }
+    return false;
 }
 
-void ProviderMonitorService::PersistConfigurationIfPossible()
+bool ProviderMonitorService::PersistConfigurationIfPossible(std::wstring* error_message)
 {
     std::lock_guard<std::mutex> persistence_lock(persistence_mutex_);
 
@@ -437,8 +401,25 @@ void ProviderMonitorService::PersistConfigurationIfPossible()
         config_path = config_path_;
     }
 
-    if (!config_path.empty())
+    std::wstring save_error;
+    bool saved = false;
+    try
     {
-        SaveConfiguration(config_path, configuration_to_save, nullptr);
+        saved = SaveConfiguration(config_path, configuration_to_save, &save_error);
     }
+    catch (...)
+    {
+        save_error = L"\u4fdd\u5b58\u914d\u7f6e\u6587\u4ef6\u5931\u8d25";
+    }
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (runtime_snapshot_.persistence_error != save_error)
+            ++presentation_revision_;
+        runtime_snapshot_.persistence_error = saved ? L"" : save_error;
+    }
+    if (error_message != nullptr)
+    {
+        *error_message = saved ? L"" : save_error;
+    }
+    return saved;
 }

@@ -57,6 +57,8 @@ return result;
 | `supports_currency_preference` | 是否支持 CNY/USD 选择 |
 | `supports_refresh_interval` | 是否展示刷新字段 |
 | `supports_codex_quotas` | 是否展示 Codex 窗口项目 |
+| `layout` | 声明该页的连接控件与显示项，顺序即布局顺序 |
+| `min_refresh_seconds`、`default_refresh_seconds` | 表单和配置加载的间隔下限与默认值 |
 | `supported_item_ids` | 此 provider 可发布的稳定显示项 ID |
 | `settings_fields` | 此 provider 合法的持久化字段名 |
 | `factory` | `ProviderAdapterFactory`，从设置创建 adapter |
@@ -69,7 +71,7 @@ DeepSeek、Codex 和 OpenCode Go 的现有定义是唯一内置参考。不要�
 设置结构位于 `TokenMonitor/core/PluginSettings.h`。当前合法字段：
 
 - DeepSeek：`api_key_encrypted`、`currency_preference`、`refresh_seconds`
-- Codex：`source_mode`、`refresh_seconds`
+- Codex：`source_mode`、`refresh_seconds`、`cli_path`
 - OpenCode Go：`api_key_encrypted`、`refresh_seconds`
 
 显示项使用稳定 ID：
@@ -86,7 +88,7 @@ OpenCodeMonthly
 
 稳定 ID 用于 TrafficMonitor 项目标识、配置迁移和 enabled-item 查找。文案、排序或前缀变化不得修改 ID。新增 ID 时同步默认设置、配置读写/迁移、catalog、展示层和测试。
 
-设置页面由 `TokenMonitor/ProviderDialogLayout.h/.cpp` 声明：
+设置页在 `TokenMonitor/core/ProviderCatalog.cpp` 的 `definition.layout` 中声明，`ProviderDialogLayout.cpp` 负责排版：
 
 - `connection_fields` 只列出真实支持的设置字段。
 - `display_items` 只列出真实支持的显示项。
@@ -97,10 +99,10 @@ OpenCodeMonthly
 
 1. `ProviderMonitorService` 读取 provider catalog 与当前设置。
 2. 对启用且至少有一个显示项的 provider，调用 `factory(settings, error_message)` 创建 adapter。
-3. adapter 由当前配置 generation 持有，并在该 provider 的独立工作线程中轮询。
+3. 独立工作线程复用该 adapter，连接参数变化时重建。
 4. 工作线程调用 `Poll()`；完成后服务验证 generation，再原子更新 runtime snapshot。
-5. 配置变化会创建新 generation。旧任务即使稍后返回，也不得覆盖新配置。
-6. 服务停止或 provider 被关闭时，adapter 生命周期随 active provider 结束。
+5. 配置变化会创建新 generation。旧任务返回时只有连接参数完全相同且仍启用才可发布。
+6. 服务停止或 provider 被关闭时释放 adapter。测试连接使用独立临时实例，不能持久化草稿、改写日消耗或更新任务栏。
 
 工厂只能从 `ProviderSettingsEntry` 提取构造所需值。构造失败应返回 `nullptr` 并设置脱敏 `error_message`，不得在工厂中启动长期 I/O。
 

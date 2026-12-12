@@ -35,6 +35,7 @@ private:
     CTextDisplayItem m_opencode_weekly_item;
     CTextDisplayItem m_opencode_monthly_item;
     ProviderMonitorService m_service;
+    unsigned long long m_presentation_revision = 0;
     std::wstring m_tooltip_info;
     std::wstring m_config_path;
     std::wstring m_config_load_error;

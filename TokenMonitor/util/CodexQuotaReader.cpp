@@ -277,7 +277,7 @@ bool IsCodexQuotaSnapshotFresh(const CodexQuotaSnapshot& snapshot, long long now
 }
 
 bool CodexSessionIndex::UpdateFile(const std::filesystem::path& path, FileState& state,
-    uintmax_t size, std::filesystem::file_time_type modified)
+    uintmax_t size, uint64_t modified)
 {
     if (state.scanned && state.size == size && state.modified == modified)
         return true;
@@ -377,53 +377,6 @@ bool CodexSessionIndex::UpdateFile(const std::filesystem::path& path, FileState&
     return true;
 }
 
-void CodexSessionIndex::RefreshPaths(const std::filesystem::path& home, bool archived)
-{
-    namespace fs = std::filesystem;
-    using Clock = std::chrono::steady_clock;
-    auto timestamp = [](const fs::path& dir) {
-        std::error_code ec;
-        return fs::last_write_time(dir, ec);
-    };
-    const auto now = Clock::now();
-    if (home_ == home && include_archived_ == archived && now < next_rescan_ &&
-        std::all_of(directories_.begin(), directories_.end(),
-            [&](const auto& d) { return timestamp(d.first) == d.second; }))
-        return;
-
-    // Directory timestamps track adds, renames and removals. Check known file sizes
-    // separately: appends do not necessarily update the parent directory.
-    next_rescan_ = now + std::chrono::minutes(5);
-    home_ = home;
-    include_archived_ = archived;
-    directories_.clear();
-    paths_.clear();
-    for (bool archive : {false, true})
-    {
-        if (archive && !archived)
-            continue;
-        const auto root = home / (archive ? L"archived_sessions" : L"sessions");
-        directories_[root] = timestamp(root);
-        std::error_code ec;
-        for (fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
-            !ec && it != end; it.increment(ec))
-        {
-            const auto attributes = GetFileAttributesW(it->path().c_str());
-            if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
-            {
-                it.disable_recursion_pending();
-                continue;
-            }
-            if (attributes & FILE_ATTRIBUTE_DIRECTORY)
-                directories_[it->path()] = timestamp(it->path());
-            else if (it->path().extension() == L".jsonl")
-                paths_.emplace_back(it->path(), archive);
-        }
-        if (ec && fs::exists(root, ec))
-            next_rescan_ = now;
-    }
-}
-
 bool CodexSessionIndex::Read(const std::wstring& home, CodexQuotaSnapshot* snapshot,
     std::wstring* error, bool include_archived)
 {
@@ -437,21 +390,49 @@ bool CodexSessionIndex::Read(const std::wstring& home, CodexQuotaSnapshot* snaps
     struct Candidate
     {
         fs::path path;
-        fs::file_time_type modified;
+        uint64_t modified;
         uintmax_t size;
         bool archived;
     };
     std::vector<Candidate> candidates;
-    RefreshPaths(home, include_archived);
-    for (const auto& [path, archived] : paths_)
+    // Directory timestamps can be identical across multiple creates. Enumerate names
+    // and metadata in one pass, then use the per-file cache to avoid reading unchanged logs.
+    auto combine = [](DWORD high, DWORD low) { return (uint64_t(high) << 32) | low; };
+    for (bool archive : {false, true})
     {
-        std::error_code ec;
-        const auto size = fs::file_size(path, ec);
-        if (ec || !size)
+        if (archive && !include_archived)
             continue;
-        const auto modified = fs::last_write_time(path, ec);
-        if (!ec)
-            candidates.push_back({path, modified, size, archived});
+        std::vector<fs::path> pending{fs::path(home) / (archive ? L"archived_sessions" : L"sessions")};
+        while (!pending.empty())
+        {
+            const auto dir = std::move(pending.back());
+            pending.pop_back();
+            WIN32_FIND_DATAW info{};
+            struct Search
+            {
+                HANDLE handle;
+                ~Search() { if (handle != INVALID_HANDLE_VALUE) FindClose(handle); }
+            } search{FindFirstFileExW((dir / L"*").c_str(), FindExInfoBasic, &info,
+                FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH)};
+            if (search.handle == INVALID_HANDLE_VALUE)
+                continue;
+            do
+            {
+                const std::wstring_view name(info.cFileName);
+                if (name == L"." || name == L".." || (info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    continue;
+                if (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
+                {
+                    pending.emplace_back(dir / info.cFileName);
+                    continue;
+                }
+                const auto size = combine(info.nFileSizeHigh, info.nFileSizeLow);
+                if (!size || name.size() < 6 || name.substr(name.size() - 6) != L".jsonl")
+                    continue;
+                const auto& time = info.ftLastWriteTime;
+                candidates.push_back({dir / info.cFileName, combine(time.dwHighDateTime, time.dwLowDateTime), size, archive});
+            } while (FindNextFileW(search.handle, &info));
+        }
     }
     std::sort(candidates.begin(), candidates.end(), [](const auto& a, const auto& b) {
         return a.modified > b.modified;

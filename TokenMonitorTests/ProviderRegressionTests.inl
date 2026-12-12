@@ -131,10 +131,13 @@ void TestIncrementalSessions()
         !ParseIso8601UtcTimestamp("2025-09-15T11:00:00+24:00"), "time zone offsets");
     std::ofstream(file) << SessionEvent("2025-09-14T09:00:00Z", 75);
     Assert(read() && snapshot.weekly.remaining_percent == 25, "truncation drops cached data");
+    const auto unchanged_time = fs::last_write_time(dir);
     const auto extra = dir / L"nested";
     fs::create_directory(extra);
     std::ofstream(extra / L"later.jsonl") << SessionEvent("2025-10-02T00:00:00Z", 60);
-    Assert(read() && snapshot.weekly.remaining_percent == 40, "directory cache sees new files");
+    fs::last_write_time(dir, unchanged_time);
+    Assert(read() && snapshot.weekly.remaining_percent == 40, "discover new logs despite identical directory timestamps");
+    Assert(read() && index.LastReadBytes() == 0, "directory enumeration must not reread unchanged content");
     fs::remove(extra / L"later.jsonl");
     fs::create_directory(root.path / L"archived_sessions");
     fs::rename(file, root.path / L"archived_sessions/moved.jsonl");

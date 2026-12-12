@@ -1,7 +1,7 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
-#include <chrono>
 #include <filesystem>
 #include <map>
 #include <vector>
@@ -44,7 +44,7 @@ public:
 private:
     struct FileState
     {
-        std::filesystem::file_time_type modified{};
+        uint64_t modified = 0;
         uintmax_t size = 0;
         uintmax_t resume = 0;
         CodexQuotaSnapshot newest;
@@ -53,13 +53,7 @@ private:
         bool scanned = false;
     };
     bool UpdateFile(const std::filesystem::path& path, FileState& state, uintmax_t size,
-        std::filesystem::file_time_type modified);
-    void RefreshPaths(const std::filesystem::path& home, bool archived);
-    std::filesystem::path home_;
-    bool include_archived_ = false;
-    std::chrono::steady_clock::time_point next_rescan_{};
-    std::map<std::filesystem::path, std::filesystem::file_time_type> directories_;
-    std::vector<std::pair<std::filesystem::path, bool>> paths_;
+        uint64_t modified);
     std::map<std::filesystem::path, FileState> files_;
     size_t read_bytes_ = 0;
 };
